@@ -23,10 +23,12 @@ from caj2pdf_py.cli import (
     EXIT_FAILURE,
     EXIT_SUCCESS,
     EXIT_USAGE,
+    GuiCommand,
     Help,
     InspectCommand,
     UsageError,
     Version,
+    WebCommand,
     main,
     parse,
     run,
@@ -115,9 +117,17 @@ def test_parse_accepts_the_documented_forms() -> None:
             ["--version=x"],
             "unexpected value 'x' for '--version' found; no more were expected",
         ),
-        (["-q", "inspect", "a"], "only the inspect command is available in this build"),
-        (["a.caj"], "only the inspect command is available in this build"),
-        ([], "only the inspect command is available in this build"),
+        (
+            ["-q", "inspect", "a"],
+            "only the inspect, gui and web commands are available in this build",
+        ),
+        (["a.caj"], "only the inspect, gui and web commands are available in this build"),
+        ([], "only the inspect, gui and web commands are available in this build"),
+        (["web", "--port", "abc"], "invalid port 'abc'"),
+        (["web", "--port", "70000"], "port '70000' out of range 1..65535"),
+        (["web", "--host"], "a value is required for '--host' but none was supplied"),
+        (["gui", "--unknown"], "unrecognized option '--unknown'"),
+        (["gui", "extra"], "unexpected argument 'extra'"),
     ],
 )
 def test_parse_reports_usage_errors_like_the_reference(args: list[str], message: str) -> None:
@@ -599,3 +609,39 @@ def test_the_module_entry_point_writes_utf8_bytes(tmp_path: Path) -> None:
 
 def test_variant_names_match_the_reference() -> None:
     assert Variant.HN_A.as_str() == "HN-A" and InputFormat.HN.name == "HN"
+
+
+def test_parse_gui_and_web_subcommands(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert parse(["gui"]) == GuiCommand(data_dir=None)
+    assert parse(["gui", "--data-dir", "/tmp/caj"]) == GuiCommand(data_dir="/tmp/caj")
+    assert parse(["gui", "--data-dir=/tmp/caj"]) == GuiCommand(data_dir="/tmp/caj")
+    assert isinstance(parse(["gui", "--help"]), Help)
+    assert isinstance(parse(["gui", "--version"]), Version)
+
+    assert parse(["web"]) == WebCommand()
+    assert parse(
+        [
+            "web",
+            "--host",
+            "0.0.0.0",
+            "--port=9000",
+            "--no-open",
+            "--data-dir",
+            "d",
+            "--password",
+            "s",
+        ]
+    ) == WebCommand(
+        host="0.0.0.0",
+        port=9000,
+        open_browser=False,
+        data_dir="d",
+        password="s",
+    )
+    assert isinstance(parse(["web", "--help"]), Help)
+    assert isinstance(parse(["web", "--version"]), Version)
+
+    # Windowed mode (`pythonw.exe`) sets sys.stdout / sys.stderr to None.
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    assert main(["--version"]) == EXIT_SUCCESS

@@ -18,6 +18,7 @@ output, so redirected output does not depend on the console code page.
 from __future__ import annotations
 
 import importlib.metadata
+import io
 import os
 import signal
 import sys
@@ -49,9 +50,12 @@ __all__ = [
     "EXIT_FAILURE",
     "EXIT_SUCCESS",
     "EXIT_USAGE",
+    "GuiCommand",
     "Help",
     "InspectCommand",
     "UsageError",
+    "Version",
+    "WebCommand",
     "main",
     "parse",
     "run",
@@ -69,9 +73,11 @@ EXIT_CANCELLED = 130
 COPY_CHUNK = 64 * 1024
 """Bytes read from standard input at a time while spooling it (files.rs:21)."""
 
-TOP_USAGE = "usage: caj2pdf inspect INPUT [--json] [--bookmarks] [--pages]"
+TOP_USAGE = """usage: caj2pdf inspect INPUT [--json] [--bookmarks] [--pages]
+       caj2pdf gui [--data-dir DIR]
+       caj2pdf web [--host HOST] [--port PORT] [--no-open] [--data-dir DIR] [--password PWD]"""
 
-ABOUT = """Inspect CNKI CAJ-family documents.
+ABOUT = """Inspect CNKI CAJ-family documents and manage batch queues via desktop or web UI.
 
 This build (the Python port) only inspects documents; it does not convert any
 format to PDF yet. It recognizes CAJ, KDH, PDF, HN, C8, NH, TEB and CAA
@@ -79,6 +85,28 @@ inputs, reads the metadata of HN and C8 documents and the outline of HN-A
 documents, and reports every format as not convertible.
 
 Exit status: 0 on success, 2 for invalid arguments, 1 for other failures."""
+
+GUI_HELP = """Launch the desktop window (pywebview + NiceGUI)
+
+Usage: caj2pdf gui [--data-dir DIR]
+
+Options:
+      --data-dir DIR  Directory for queue.db and runtime state
+  -h, --help          Print help
+  -V, --version       Print version"""
+
+WEB_HELP = """Launch the browser workspace server (NiceGUI)
+
+Usage: caj2pdf web [--host HOST] [--port PORT] [--no-open] [--data-dir DIR] [--password PWD]
+
+Options:
+      --host HOST     Bind address (default: 127.0.0.1)
+      --port PORT     Bind TCP port (default: 8765)
+      --no-open       Do not open a browser tab automatically
+      --data-dir DIR  Directory for queue.db, uploads and outputs
+      --password PWD  Set or update the LAN access password
+  -h, --help          Print help
+  -V, --version       Print version"""
 
 INSPECT_USAGE = "usage: caj2pdf inspect INPUT [--json] [--bookmarks] [--pages]"
 
@@ -126,6 +154,24 @@ class InspectCommand:
 
 
 @dataclass(frozen=True)
+class GuiCommand:
+    """`caj2pdf gui [--data-dir DIR]`."""
+
+    data_dir: str | None = None
+
+
+@dataclass(frozen=True)
+class WebCommand:
+    """`caj2pdf web [--host HOST] [--port PORT] [--no-open] [--data-dir DIR] [--password PWD]`."""
+
+    host: str = "127.0.0.1"
+    port: int = 8765
+    open_browser: bool = True
+    data_dir: str | None = None
+    password: str | None = None
+
+
+@dataclass(frozen=True)
 class Help:
     """Help text rendered for the command or the subcommand; exit status 0."""
 
@@ -137,26 +183,18 @@ class Version:
     """The version line; exit status 0."""
 
 
-Command = InspectCommand | Help | Version
+Command = InspectCommand | GuiCommand | WebCommand | Help | Version
 
 _FLAGS = ("--json", "--bookmarks", "--pages")
 """The inspect flags, each repeatable so that the last one wins (command.rs:236-247)."""
 
+_SUBCOMMAND_REFUSAL = "only the inspect, gui and web commands are available in this build"
+
 
 def parse(args: Sequence[str]) -> Command:
-    """Parse the arguments after the program name (command.rs:606-636).
-
-    A subcommand is recognized only as the first argument.  An error is a
-    usage message: an unknown option is `unrecognized option '--x'`, named
-    without the value attached with `=` as clap does (`--output=x` is
-    `--output`, `-f=x` is `-f`), an extra positional `unexpected argument 'x'`,
-    a missing INPUT `missing INPUT` and an empty path `empty path argument`.
-    As clap does, a long `--help` or `--version` carrying a value (`--help=x`)
-    is a usage error.  Since this build has no conversion, anything other than
-    `inspect`, `--help` or `--version` is a usage error.
-    """
+    """Parse the arguments after the program name (command.rs:606-636)."""
     if not args:
-        raise UsageError("only the inspect command is available in this build")
+        raise UsageError(_SUBCOMMAND_REFUSAL)
     name, assigned, value = args[0].partition("=")
     if name in ("-h", "--help"):
         _refuse_attached_value(name, assigned, value)
@@ -164,9 +202,101 @@ def parse(args: Sequence[str]) -> Command:
     if name in ("-V", "--version"):
         _refuse_attached_value(name, assigned, value)
         return Version()
-    if args[0] != "inspect":
-        raise UsageError("only the inspect command is available in this build")
-    return _parse_inspect(args[1:])
+    if args[0] == "inspect":
+        return _parse_inspect(args[1:])
+    if args[0] == "gui":
+        return _parse_gui(args[1:])
+    if args[0] == "web":
+        return _parse_web(args[1:])
+    raise UsageError(_SUBCOMMAND_REFUSAL)
+
+
+def _consume_option_value(
+    tokens: Sequence[str], index: int, name: str, assigned: str, value: str
+) -> tuple[str, int]:
+    if assigned:
+        return value, index + 1
+    if index + 1 >= len(tokens):
+        raise UsageError(f"a value is required for '{name}' but none was supplied")
+    return tokens[index + 1], index + 2
+
+
+def _parse_gui(args: Sequence[str]) -> Command:
+    data_dir: str | None = None
+    index = 0
+    while index < len(args):
+        token = args[index]
+        name, assigned, value = token.partition("=")
+        if name in ("-h", "--help"):
+            _refuse_attached_value(name, assigned, value)
+            return Help(GUI_HELP + "\n")
+        if name in ("-V", "--version"):
+            _refuse_attached_value(name, assigned, value)
+            return Version()
+        if name == "--data-dir":
+            data_dir, index = _consume_option_value(args, index, name, assigned, value)
+            if not data_dir:
+                raise UsageError("empty path argument")
+            continue
+        if token.startswith("-"):
+            raise UsageError(f"unrecognized option '{name}'")
+        raise UsageError(f"unexpected argument '{token}'")
+    return GuiCommand(data_dir=data_dir)
+
+
+def _parse_web(args: Sequence[str]) -> Command:
+    host = "127.0.0.1"
+    port = 8765
+    open_browser = True
+    data_dir: str | None = None
+    password: str | None = None
+    index = 0
+    while index < len(args):
+        token = args[index]
+        name, assigned, value = token.partition("=")
+        if name in ("-h", "--help"):
+            _refuse_attached_value(name, assigned, value)
+            return Help(WEB_HELP + "\n")
+        if name in ("-V", "--version"):
+            _refuse_attached_value(name, assigned, value)
+            return Version()
+        if name == "--no-open":
+            _refuse_attached_value(name, assigned, value)
+            open_browser = False
+            index += 1
+            continue
+        if name == "--host":
+            host, index = _consume_option_value(args, index, name, assigned, value)
+            if not host:
+                raise UsageError("empty host argument")
+            continue
+        if name == "--port":
+            raw_port, index = _consume_option_value(args, index, name, assigned, value)
+            try:
+                port = int(raw_port)
+            except ValueError as exc:
+                raise UsageError(f"invalid port '{raw_port}'") from exc
+            if not (1 <= port <= 65535):
+                raise UsageError(f"port '{port}' out of range 1..65535")
+            continue
+        if name == "--data-dir":
+            data_dir, index = _consume_option_value(args, index, name, assigned, value)
+            if not data_dir:
+                raise UsageError("empty path argument")
+            continue
+        if name == "--password":
+            password, index = _consume_option_value(args, index, name, assigned, value)
+            continue
+        if token.startswith("-"):
+            raise UsageError(f"unrecognized option '{name}'")
+        raise UsageError(f"unexpected argument '{token}'")
+    return WebCommand(
+        host=host,
+        port=port,
+        open_browser=open_browser,
+        data_dir=data_dir,
+        password=password,
+    )
 
 
 def _parse_inspect(args: Sequence[str]) -> Command:
@@ -437,6 +567,22 @@ def run(
             message, code = _stdout_failure(error)
             return _diagnose(stderr, message, code)
         return EXIT_SUCCESS
+    if isinstance(command, GuiCommand):
+        from .ui.app import run_desktop_app
+
+        run_desktop_app(data_dir=command.data_dir)
+        return EXIT_SUCCESS
+    if isinstance(command, WebCommand):
+        from .ui.app import run_web_app
+
+        run_web_app(
+            host=command.host,
+            port=command.port,
+            open_browser=command.open_browser,
+            data_dir=command.data_dir,
+            access_password=command.password,
+        )
+        return EXIT_SUCCESS
     return _run_inspect(command, stdin, stdout, stderr, cancellation)
 
 
@@ -536,12 +682,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     """The entry point: parse `argv` (the command line by default), run the command and
     return its exit status."""
     args = list(sys.argv[1:] if argv is None else argv)
-    stdout = sys.stdout.buffer
-    stderr = sys.stderr.buffer
+    stdout: ByteSink = getattr(sys.stdout, "buffer", None) or io.BytesIO()
+    stderr: ByteSink = getattr(sys.stderr, "buffer", None) or io.BytesIO()
     try:
         command = parse(args)
     except UsageError as error:
         return _diagnose(stderr, error.message, EXIT_USAGE)
+    # NiceGUI/uvicorn install their own signal handlers when serving UI commands.
+    if isinstance(command, (GuiCommand, WebCommand)):
+        try:
+            return run(
+                command,
+                getattr(sys.stdin, "buffer", None),
+                stdout,
+                stderr,
+                _ProcessCancellation(),
+            )
+        except KeyboardInterrupt:
+            return EXIT_CANCELLED
     cancellation = _ProcessCancellation()
     if threading.current_thread() is threading.main_thread():
         cancellation.install()

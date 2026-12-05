@@ -12,8 +12,10 @@
 ## 常用命令
 
 ```text
+uv run python -m caj2pdf_py gui                                    启动桌面窗口界面（pywebview + NiceGUI）
+uv run python -m caj2pdf_py web [--port 8765] [--password 口令]    启动浏览器界面服务
 uv run python -m caj2pdf_py inspect 文件路径 [--json] [--bookmarks] [--pages]   检查一个文档
-uv run pytest -q                                  快速测试（约 40 秒）
+uv run pytest -q                                  快速测试（约 35 秒）
 uv run pytest -m full -q tests/acceptance/test_jbig1_oracle.py    1,400 张黑白图像的完整验收（约 30 秒）
 uv run pytest -m full -q tests/unit/test_hnc8_jpeg.py             JPEG 扫描的完整比对（约 30 秒）
 uv run pytest -m full -q                           全部完整测试（含 27 个模糊测试，需要几个小时）
@@ -53,6 +55,23 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
   对源代码做 312 处故意改坏，306 处被测试发现。发现的问题均已处理。
 - 测试：快速测试 683 个通过，另有 29 个标记为 `full` 的测试；`ruff` 和 `mypy` 无问题。
 
+## 阶段 2：界面和批处理第一版
+
+状态：已完成（2026-12-05，待用户试用检查点反馈）。
+
+- 基线整理：
+  - 真实样本仓库已从临时目录迁至固定位置 `D:\tem\2\caj2pdf-samples` 并更新 `local_paths.json`。
+  - 补齐 `LICENSE`（保留 caj2pdf-rust 的版权与 MIT 许可声明原文），修复 `FileSource.__init__` 异常分支句柄关闭，并为 Numba 内核启用 `nogil=True` 与按需延迟加载。
+- 新增模块：
+  - `batch/`：数据模型与本机 CAJViewer 字体目录自动探测（`models.py`）、输出路径模板与重名处理/原子临时文件管理（`naming.py`）、SQLite WAL 队列与日志持久化及异常退出自动恢复（`store.py`）、并发检查与转换调度引擎（`engine.py`）。
+  - `ui/`：桌面与浏览器两种方式仅在文件获取（`intake.py`）和结果交付（`delivery.py`）两处分离；主界面（`app.py`）实现三栏式布局（队列筛选概览、任务列表、详情与日志面板 + 底部总进度条 + 设置弹窗 + 局域网访问口令门禁）。
+  - `cli.py`：新增 `gui`（桌面窗口）和 `web`（浏览器服务）子命令，保留 `inspect` 全部原有行为。
+- 验收结果：
+  - 56 份真实样本入队后全部完成检查，准确显示格式、HN/C8 页数（27 份）与 HN-A 书签数（19 份），其余 29 份页数显示为“未知”，未实现转换的格式全部明确显示“暂不支持”。
+  - 取消正在运行的任务后临时文件清理干净，无任何 `.tmp` 残留。
+  - 关闭数据库并重新打开后，56 份任务状态、设置与日志完整恢复；未完成的运行态任务可自动恢复并清理残留临时文件。
+  - 实测启动 `web` 服务验证主页面与局域网口令登录页渲染正常；`ruff`、`mypy`（28 个源文件）与快速测试全部通过。
+
 ## 留到后续阶段处理的事项
 
 详细的说明见 `HANDOVER.md` 第 8 节。
@@ -66,4 +85,5 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
 
 ## 下一步
 
-阶段 2：界面和批处理第一版。任务、验收标准和界面布局见 `HANDOVER.md` 第 9 节。
+1. **阶段 2 检查点**：用户试用桌面/浏览器界面，对外观和操作方式提出意见。
+2. **阶段 3**：图像形式的页面（PDF 写出、JBIG1 按行流式解码、JPEG 嵌入、页面合成与 HN-A 书签导入）。
