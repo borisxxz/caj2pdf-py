@@ -1,13 +1,24 @@
-"""The HN/C8 container: variant recognition, header, page index and image records.
+"""The HN/C8 container: variant recognition, header, page index, text, placement and composition."""
 
-This package ports the `hnc8` module of caj2pdf-rust `crates/caj2pdf-core/src/hnc8.rs`
-(MIT licence).  `container.py` holds the container reader; later stages add
-`outline.py`, `structure.py`, `jpeg.py` and `appinfo.py` here and extend these
-re-exports.  `Location`, the reader's `limits`, `cancellation` and
-`current_page` accessors serve the sibling modules, which read the private
-fields directly in Rust.
-"""
-
+from .appinfo import (
+    ApplicationInfo,
+    ApplicationInfoDefect,
+    ApplicationInfoReport,
+    ApplicationInfoStatus,
+    application_info,
+    application_info_report,
+)
+from .compose import (
+    CompletePagesVisitor,
+    ComposedImage,
+    ComposeOptions,
+    ComposePage,
+    ComposeReport,
+    ComposeVisitor,
+    NoopComposeVisitor,
+    convert_source_pages_pdf,
+    uses_native_text,
+)
 from .container import (
     COMPACT_PAGE_ROW_BYTES,
     IMAGE_RECORD_BYTES,
@@ -30,6 +41,7 @@ from .container import (
     signed16,
     signed32,
 )
+from .inflate import TEXT_DECODER_RESERVATION_BYTES, ExactInflate, Inflated, InflateFault
 from .jpeg import JpegColor, JpegInfo, read_type2_jpeg_info
 from .outline import (
     MAX_RECORDED_OUTLINE_DEFECTS,
@@ -40,6 +52,15 @@ from .outline import (
     OutlineReport,
     declared_bookmark_count,
     visit_bookmarks,
+)
+from .placement import (
+    EMPIRICAL_COORDINATE_POINTS_PER_UNIT,
+    EMPIRICAL_PLACEMENT_TOLERANCE_POINTS,
+    EmpiricalPageGeometry,
+    empirical_image_transform,
+    empirical_page_from_pixels,
+    source_image_transform,
+    source_page_geometry,
 )
 from .structure import (
     TRAILER_DEFECTS,
@@ -52,46 +73,96 @@ from .structure import (
     inspect_text,
     page_row_bytes,
 )
+from .text import (
+    COORDINATE_BYTES,
+    DIRECT_HEADER_BYTES,
+    TEXT_CHUNK_BYTES,
+    TEXT_HEADER_BYTES,
+    FramedPageText,
+    PageText,
+    RawTextCoordinate,
+    TextCoordinates,
+    UnframedPageText,
+    read_coordinates,
+    read_page_text,
+)
 
 __all__ = [
     "COMPACT_PAGE_ROW_BYTES",
-    "MAX_RECORDED_OUTLINE_DEFECTS",
-    "TRAILER_DEFECTS",
-    "ApplicationInfoTail",
-    "TextFraming",
-    "TextStructure",
-    "Trailer",
-    "Bookmark",
-    "BookmarkVisitor",
-    "OutlineDefect",
-    "OutlineRepair",
-    "OutlineReport",
+    "COORDINATE_BYTES",
+    "DIRECT_HEADER_BYTES",
+    "EMPIRICAL_COORDINATE_POINTS_PER_UNIT",
+    "EMPIRICAL_PLACEMENT_TOLERANCE_POINTS",
     "IMAGE_RECORD_BYTES",
+    "MAX_RECORDED_OUTLINE_DEFECTS",
     "MAX_RECORD_TYPE",
     "OUTLINE_RECORD_BYTES",
     "PAGE_ROW_BYTES",
     "SPAN_BOUND",
+    "TEXT_CHUNK_BYTES",
+    "TEXT_DECODER_RESERVATION_BYTES",
+    "TEXT_HEADER_BYTES",
+    "TRAILER_DEFECTS",
+    "ApplicationInfo",
+    "ApplicationInfoDefect",
+    "ApplicationInfoReport",
+    "ApplicationInfoStatus",
+    "ApplicationInfoTail",
+    "Bookmark",
+    "BookmarkVisitor",
+    "CompletePagesVisitor",
+    "ComposeOptions",
+    "ComposePage",
+    "ComposeReport",
+    "ComposeVisitor",
+    "ComposedImage",
     "CurrentPage",
+    "EmpiricalPageGeometry",
+    "ExactInflate",
+    "FramedPageText",
     "Header",
     "Hnc8Reader",
     "ImageRecord",
+    "InflateFault",
+    "Inflated",
     "JpegColor",
     "JpegInfo",
     "Location",
+    "NoopComposeVisitor",
+    "OutlineDefect",
+    "OutlineRepair",
+    "OutlineReport",
     "PageRecord",
+    "PageText",
+    "RawTextCoordinate",
     "Span",
+    "TextCoordinates",
+    "TextFraming",
+    "TextStructure",
+    "Trailer",
+    "UnframedPageText",
     "Variant",
+    "application_info",
+    "application_info_report",
     "application_info_tail",
     "application_info_trailer",
     "checked_span",
+    "convert_source_pages_pdf",
     "declared_bookmark_count",
+    "empirical_image_transform",
+    "empirical_page_from_pixels",
     "inspect_text",
     "nonnegative32",
     "overlaps_protected",
     "page_row_bytes",
+    "read_coordinates",
     "read_fixed",
+    "read_page_text",
     "read_type2_jpeg_info",
     "signed16",
     "signed32",
+    "source_image_transform",
+    "source_page_geometry",
+    "uses_native_text",
     "visit_bookmarks",
 ]

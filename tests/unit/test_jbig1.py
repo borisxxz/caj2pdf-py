@@ -11,16 +11,21 @@ import pytest
 from caj2pdf_py.core.error import (
     HNC8,
     U64_MAX,
+    Hnc8Context,
+    Hnc8Stage,
+    IoFailureError,
     LimitExceededError,
     OperationCancelledError,
     TruncatedError,
     UnsupportedFormatError,
 )
-from caj2pdf_py.core.iosrc import CancelAfter
+from caj2pdf_py.core.iosrc import BytesSource, CancelAfter, Payload
 from caj2pdf_py.core.jbig1 import (
     DIB_BYTES,
     ROW_OVERHEAD_BYTES,
+    TYPE0_WORKING_FIXED_BYTES,
     DecodeError,
+    Type0Decoder,
     Type0Info,
     Type0Result,
     Type0Span,
@@ -30,6 +35,7 @@ from caj2pdf_py.core.jbig1 import (
     decode_type0,
     decode_type0_reference,
     dib_hashes,
+    read_type0_info,
 )
 from caj2pdf_py.core.limits import Limits
 
@@ -239,44 +245,88 @@ def test_an_image_offset_outside_the_u64_range_is_refused(image_offset):
             decoder(image(3, 2, bytes(8)), image_offset=image_offset)
 
 
-def test_the_reference_decoder_checks_cancellation_before_every_row():
-    """jbig1.rs:406-408: every row starts with a cancellation check, located at the
-    next coded byte's source position; the span check precedes them all.  The
-    all-MPS rows of a zero-coded image consume exactly the three initialization
-    bytes (jbig1/tests.rs:1021-1022), so every check names the same byte."""
+@pytest.mark.parametrize("use_numba", [False, True])
+def test_streaming_decoder_checks_cancellation_on_every_row_and_in_finish(
+    use_numba: bool,
+) -> None:
+    """jbig1.rs:408, 437-443, 458-473: check_span (1), then per row: row-start (1) +
+    write_counted before/after (2) = 3 queries per row, plus 2 in finish()."""
+    import io
+
     payload = image(3, 3, bytes(8))
+    span = Type0Span(0, 17, len(payload))
     signal = CancelAfter.never()
-    assert len(decode_type0_reference(payload, cancellation=signal).rows) == 3
-    assert signal.queries == 4  # the span check and one before each row
-    for allowed in (1, 2, 3):
-        signal = CancelAfter(allowed)
+    sink = io.BytesIO()
+    dec = Type0Decoder(
+        Payload(17, payload), span, sink, cancellation=signal, use_numba=use_numba
+    )
+    while dec.decode_next_row():
+        pass
+    report = dec.finish()
+    # 1 (check_span) + 3 rows * 3 + 2 (finish before & after flush) = 12
+    assert signal.queries == 12
+    assert report.progress.rows_written == 3
+    assert len(sink.getvalue()) == 12
+
+    # Tripping before row 1, row 2, row 3, or finish all report exact coded offset 17+48+3=68
+    for allowed in (1, 4, 7, 10, 11):
+        sig = CancelAfter(allowed)
+        out = io.BytesIO()
+        d = Type0Decoder(
+            Payload(17, payload), span, out, cancellation=sig, use_numba=use_numba
+        )
         with pytest.raises(OperationCancelledError) as rejected:
-            decode_type0_reference(payload, image_offset=17, cancellation=signal)
-        error = rejected.value
-        assert (error.offset, error.context, error.reason) == (17 + DIB_BYTES + 3, HNC8, "")
-        assert str(error) == "operation cancelled in HN/C8 at byte 68"
-        assert signal.queries == allowed + 1
-    # The fourth check passes: three rows were all that was asked for.
-    signal = CancelAfter(4)
-    assert decode_type0_reference(payload, cancellation=signal).info.height == 3
-    assert signal.queries == 4
+            while d.decode_next_row():
+                pass
+            d.finish()
+        err = rejected.value
+        assert (err.offset, err.context, err.reason) == (17 + DIB_BYTES + 3, HNC8, "")
+        assert str(err) == "operation cancelled in HN/C8 at byte 68"
 
 
-def test_the_kernel_path_checks_cancellation_after_its_uninterruptible_call():
-    """The kernel decodes every row in one call that cannot be interrupted: the
-    preflight checks the signal before the call (the span check) and one check
-    follows it, at the last coded byte's source position."""
-    payload = image(3, 2, bytes(8))
-    consumed = decode_type0(payload).coded_bytes_consumed
-    signal = CancelAfter(1)
-    with pytest.raises(OperationCancelledError) as rejected:
-        decode_type0(payload, image_offset=17, cancellation=signal)
-    error = rejected.value
-    assert (error.offset, error.context) == (17 + DIB_BYTES + consumed, HNC8)
-    assert signal.queries == 2
-    signal = CancelAfter.never()
-    assert len(decode_type0(payload, cancellation=signal).rows) == 2
-    assert signal.queries == 2
+@pytest.mark.parametrize("use_numba", [False, True])
+def test_streaming_decoder_uses_three_row_working_memory_and_stages_sink_errors(
+    use_numba: bool,
+) -> None:
+    """HANDOVER section 8.2 & jbig1.rs:344-485: Type0Decoder holds only 3 rows in memory,
+    so a tall image succeeds under a tight max_allocation_bytes that refuses decode_type0."""
+    import io
+
+    payload = image(8, 200, bytes(16))  # stride 4 -> 3*4 + 2726 = 2738 working bytes
+    span = Type0Span(0, 0, len(payload))
+    tight = Limits(max_allocation_bytes=4 * 3 + TYPE0_WORKING_FIXED_BYTES)
+    sink = io.BytesIO()
+    dec = Type0Decoder(payload, span, sink, limits=tight, use_numba=use_numba)
+    while dec.decode_next_row():
+        pass
+    rep = dec.finish()
+    assert rep.progress.rows_written == 200
+    assert rep.progress.output_bytes_written == 800
+    assert len(sink.getvalue()) == 800
+
+    # Premature finish() before all rows are decoded is Malformed
+    partial = Type0Decoder(payload, span, io.BytesIO(), limits=tight, use_numba=use_numba)
+    assert partial.decode_next_row() is True
+    with pytest.raises(DecodeError) as incomplete:
+        partial.finish()
+    assert incomplete.value.reason == "not all type-0 rows were decoded"
+
+    # Sink failure is staged at Hnc8Stage.PDF
+    class BadSink:
+        def write(self, data: bytes, /) -> int:
+            raise OSError("disk full")
+
+    failing = Type0Decoder(payload, span, BadSink(), limits=tight, use_numba=use_numba)
+    with pytest.raises(IoFailureError) as sink_err:
+        failing.decode_next_row()
+    assert sink_err.value.context == Hnc8Context(stage=Hnc8Stage.PDF)
+
+
+def test_read_type0_info_reads_header_in_bounded_chunks() -> None:
+    payload = b"prefix" + image(100, 7, b"\x00\x00\x00")
+    span = Type0Span(0, 6, len(payload) - 6)
+    info = read_type0_info(BytesSource(payload), span, Limits(io_chunk_bytes=16))
+    assert (info.width, info.height, info.dib_stride, info.visible_bytes) == (100, 7, 16, 13)
 
 
 def test_the_collected_rows_are_bounded_by_the_allocation_limit():

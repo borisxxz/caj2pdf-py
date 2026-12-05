@@ -10,8 +10,9 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
+from ..core.convert import ConvertOptions, convert
 from ..core.detect import InputFormat, Progress
-from ..core.error import Caj2pdfError, OperationCancelledError, unsupported
+from ..core.error import Caj2pdfError, ErrorKind, OperationCancelledError, unsupported
 from ..core.inspect import (
     ApplicationInfoStatus,
     DocumentInfo,
@@ -70,20 +71,25 @@ def default_converter(
     limits: Limits,
     cancellation: Cancellation,
     on_progress: ProgressCallback,
+    *,
+    keep_bookmarks: bool = True,
 ) -> None:
-    """Default conversion hook.
-
-    Until conversion backends are ported in Stages 3-7, `CONVERTIBLE_FORMATS` is
-    empty and any format outside it raises `UnsupportedFormatError`.
-    """
-    del temp_path, limits, on_progress
+    """Convert `job.source_path` into `temp_path` via `core.convert.convert`."""
     if cancellation.is_cancelled():
         raise OperationCancelledError()
     fmt = _parse_format(job.format)
     if fmt is None or not conversion_supported(fmt):
         reason = "target-descriptor" if fmt is InputFormat.CAA else "not-implemented"
         raise unsupported(0, f"conversion unavailable ({reason})")
-    raise unsupported(0, "conversion backend not wired")
+    progress = _EngineProgress(cancellation, on_progress)
+    with FileSource(job.source_path) as source, open(temp_path, "wb") as sink:
+        convert(
+            source,
+            sink,
+            limits,
+            progress,
+            ConvertOptions(include_bookmarks=keep_bookmarks),
+        )
 
 
 def _parse_format(name: str | None) -> InputFormat | None:
@@ -127,6 +133,8 @@ def format_unsupported_detail(format_name: str | None, reason: str | None) -> st
         return "CAA 是指向目标文献的描述文件，不含正文内容，请下载对应的原始文献"
     if format_name == "TEB":
         return "TEB 格式暂不支持转换"
+    if reason and reason not in ("not-implemented", "target-descriptor"):
+        return f"当前版本暂不支持该文档子特性：{reason}"
     if format_name:
         return f"当前版本已完成 {format_name} 格式识别，转换功能将在后续阶段实现"
     return "当前版本暂不支持该格式转换"
@@ -671,7 +679,19 @@ class BatchEngine:
             # Pre-create the temporary file so cancellation cleanup is always exercised.
             with open(temp_path, "wb"):
                 pass
-            self._converter(job, temp_path, self.limits, cancellation, report_progress)
+            if self._converter is default_converter:
+                default_converter(
+                    job,
+                    temp_path,
+                    self.limits,
+                    cancellation,
+                    report_progress,
+                    keep_bookmarks=settings.keep_bookmarks,
+                )
+            else:
+                self._converter(
+                    job, temp_path, self.limits, cancellation, report_progress
+                )
             if cancel_event.is_set():
                 raise OperationCancelledError()
             commit_temp_file(
@@ -706,6 +726,17 @@ class BatchEngine:
                 self.store.update_job(
                     job,
                     log_entry=("WARN", format_unsupported_detail(job.format, reason)),
+                )
+            elif exc.kind is ErrorKind.UNSUPPORTED_FORMAT:
+                detail_reason = str(exc)
+                job.status = JobStatus.UNSUPPORTED
+                job.unsupported_reason = detail_reason
+                self.store.update_job(
+                    job,
+                    log_entry=(
+                        "WARN",
+                        format_unsupported_detail(job.format, detail_reason),
+                    ),
                 )
             else:
                 job.status = JobStatus.FAILED

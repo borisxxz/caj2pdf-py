@@ -7,6 +7,16 @@
 转换规则参照开源项目 caj2pdf-rust（MIT 许可）实现；版权声明与 MIT 许可条款见 `LICENSE`。
 本项目不附带任何字体，也不附带任何样例文档。
 
+## 转换文档（convert 命令）
+
+`uv run python -m caj2pdf_py convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force]` 将受支持的文档流式转换为 PDF 1.7（`INPUT` 为 `-` 时从标准输入读取）。
+
+- `-o, --output FILE`：目标 PDF 路径（先写入同目录 `.caj2pdf.tmp` 临时文件，成功后原子重命名）。
+- `--no-bookmarks`：不写入书签目录（同时消除 C8/HN-B 未验证书签警告）。
+- `-f, --force`：允许覆盖已存在的输出文件（默认拒绝覆盖；即使指定 `--force` 也拒绝覆盖与输入相同的文件）。
+
+当前阶段（阶段 3）支持**图像型 HN（HN-A）与 C8 文档**（含 Type-0 JBIG1 黑白图像、Type-1/Type-2 JPEG 图像、HN-A 书签导入与 C8 `CNKI_DOI`/`CNKI_URL` 元数据）。含 Type-3 JBIG2 图像的文档（阶段 4）、PDF/KDH（阶段 5）、CAJ（阶段 6）及 C8/HN-B 原生文字页（阶段 7）将在后续阶段陆续接入。
+
 ## 图形界面与批处理（gui / web 命令）
 
 - 桌面窗口模式：`uv run python -m caj2pdf_py gui`
@@ -26,9 +36,7 @@
   图像记录（只有类型和位置，不含图像内容）与文本框架；对 KDH 文档给出开头的签名；其他格式报告为不可用。
   它不包含文档文字、标题或像素。
 
-当前版本只能检查文档，还不能把任何格式转换成 PDF：报告里每种格式的 `conversion_supported` 都是 `false`，
-文本报告的 `Conversion:` 行对每种格式都是 `not supported`。JSON 报告对每种格式都带 `unsupported_reason` 字段：
-CAA 是 `target-descriptor`（它只是指向目标文件的描述文件，不是文档），其余格式是 `not-implemented`。
+当前版本支持图像型 HN 和 C8 文档的转换：对 `HN` 和 `C8`，`conversion_supported` 为 `true`、文本报告显示 `Conversion: experimental`（JSON 不含 `unsupported_reason`）；其余格式（`PDF`、`CAJ`、`KDH`、`NH`、`TEB`、`CAA`）的 `conversion_supported` 仍为 `false`、`Conversion:` 显示 `not supported`，并带 `unsupported_reason`（CAA 为 `target-descriptor`，其余为 `not-implemented`）。
 
 HN 和 C8 文档会读取容器结构，因此能报告变体、页数和每页的图像记录位置；但只有 HN-A 文档的目录会被读取和校验。
 C8 和 HN-B 文档的目录不读取，它们的 `has_outline`、`bookmark_count` 和 `bookmarks` 报告为 `null`（未知），

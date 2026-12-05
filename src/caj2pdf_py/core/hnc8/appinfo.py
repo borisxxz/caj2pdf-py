@@ -30,7 +30,7 @@ from typing import cast
 from ..error import Caj2pdfError, ErrorKind, LimitExceededError
 from ..limits import Limits
 from .container import Hnc8Reader, Location, Variant, read_fixed
-from .structure import TEXT_DECODER_RESERVATION_BYTES, _ExactInflate, _InflateFault
+from .inflate import TEXT_DECODER_RESERVATION_BYTES, ExactInflate, InflateFault
 from .structure import application_info_trailer as _application_info_trailer
 
 __all__ = [
@@ -279,9 +279,9 @@ def _inflate(reader: Hnc8Reader, package: _Package, loc: Location) -> bytes:
         output = bytearray(package.decoded + 1)
     except MemoryError as error:
         raise loc.limit(resource, limits.max_allocation_bytes, planned) from error
-    inflate = _ExactInflate(package.offset, package.compressed, package.decoded)
+    inflate = ExactInflate(package.offset, package.compressed, package.decoded)
 
-    def fault(failure: _InflateFault) -> Caj2pdfError:
+    def fault(failure: InflateFault) -> Caj2pdfError:
         return loc.at(inflate.offset + failure.relative).malformed(_STREAM_REASONS[failure.kind])
 
     while True:
@@ -302,7 +302,7 @@ def _inflate(reader: Hnc8Reader, package: _Package, loc: Location) -> bytes:
             step = inflate.step(input_buffer, window, writable)
             inflate.check_length(step)
             finished = inflate.finished(step)
-        except _InflateFault as failure:
+        except InflateFault as failure:
             raise fault(failure) from None
         if finished:
             return bytes(output[: package.decoded])

@@ -15,13 +15,13 @@ to `Progress.format`; an empty or unrecognized input is refused with
 container reader and has no reader for PDF, CAJ or KDH: such an input reports
 its format and `None` for every count the missing reader would give, whereas
 the reference, which has those readers, reports their page and outline counts.
-This build converts nothing: `CONVERTIBLE_FORMATS` is empty, so
-`conversion_supported` is false for every family, `unsupported_reason` names
-a reason for every family and the text report says "not supported" throughout,
-whereas the reference converts PDF, CAJ, KDH, HN and C8 and reports `true`
-for them.  `read_outline` and `index_pdf`, which serve the bookmark import
-of the reference command line, are not ported: they need the CAJ metadata
-reader and the PDF index.
+This build converts image-based HN and C8 documents: `CONVERTIBLE_FORMATS`
+contains `HN` and `C8`, so `conversion_supported` is `true` for them (text
+report: "experimental") and `false` with an `unsupported_reason` for `PDF`,
+`CAJ`, `KDH`, `NH`, `TEB`, and `CAA` until subsequent stages land.
+`read_outline` and `index_pdf`, which serve the bookmark import of the
+reference command line, are not ported yet: they need the CAJ metadata reader
+and the PDF index.
 
 Rust writes a report to a `Write` sink and returns `io::Result`; here a report
 is written as UTF-8 to a `ByteSink` and the sink's `OSError` propagates for
@@ -117,12 +117,12 @@ KDH_HEADER_SIGNATURE = b"KDH 2.00 Copyright(C) 2000 CAJCD"
 MAX_OUTLINE_DEPTH = 64
 """The initial validated HN-A outline depth (inspect.rs:199, 203)."""
 
-CONVERTIBLE_FORMATS: frozenset[InputFormat] = frozenset()
+CONVERTIBLE_FORMATS: frozenset[InputFormat] = frozenset({InputFormat.HN, InputFormat.C8})
 """The families this build can convert to PDF.
 
-Empty until a conversion is ported: this build only inspects.  `conversion_supported`,
-`unsupported_reason` and the `Conversion:` line all follow this set, so the
-report of a build never claims a route it lacks.
+Stage 3 implements image-based HN and C8 conversion (`Conversion: experimental`).
+`conversion_supported`, `unsupported_reason` and the `Conversion:` line all
+follow this set, so the report never claims a route this build lacks.
 """
 
 

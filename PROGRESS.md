@@ -6,17 +6,19 @@
 
 - 虚拟环境 `.venv`（Python 3.11），用 uv 管理；软件包来源为清华镜像，配置在 `pyproject.toml` 中。
 - 参考项目是开源的 caj2pdf-rust（v0.8.1），本机路径写在 `local_paths.json` 里。这个文件已被 Git 忽略。
-- 真实样本是一个公开的样例收集仓库在本机的副本，路径同样写在 `local_paths.json` 里。它目前在临时目录中，建议移到固定位置。
+- 真实样本是一个公开的样例收集仓库在本机的副本，已固定在 `D:\tem\2\caj2pdf-samples`，路径写在 `local_paths.json` 里。
 - 也可以用环境变量 `CAJ2PDF_RUST_REPO`、`CAJ2PDF_SAMPLES_DIR` 覆盖这两个路径。
 
 ## 常用命令
 
 ```text
+uv run python -m caj2pdf_py convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force]  转换文档为 PDF
 uv run python -m caj2pdf_py gui                                    启动桌面窗口界面（pywebview + NiceGUI）
 uv run python -m caj2pdf_py web [--port 8765] [--password 口令]    启动浏览器界面服务
 uv run python -m caj2pdf_py inspect 文件路径 [--json] [--bookmarks] [--pages]   检查一个文档
-uv run pytest -q                                  快速测试（约 35 秒）
-uv run pytest -m full -q tests/acceptance/test_jbig1_oracle.py    1,400 张黑白图像的完整验收（约 30 秒）
+uv run pytest -q                                  快速测试（约 45 秒）
+uv run pytest -m full -q tests/acceptance/test_stage3_convert.py  17 份 HN-A/C8 样本完整转换验收（约 5 分钟）
+uv run pytest -m full -q tests/acceptance/test_jbig1_oracle.py    1,400 张黑白图像的完整验收（约 32 秒）
 uv run pytest -m full -q tests/unit/test_hnc8_jpeg.py             JPEG 扫描的完整比对（约 30 秒）
 uv run pytest -m full -q                           全部完整测试（含 27 个模糊测试，需要几个小时）
 uv run ruff check .                                代码规范检查
@@ -57,7 +59,7 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
 
 ## 阶段 2：界面和批处理第一版
 
-状态：已完成（2026-12-05，待用户试用检查点反馈）。
+状态：已完成（2026-12-05，已通过用户检查点）。
 
 - 基线整理：
   - 真实样本仓库已从临时目录迁至固定位置 `D:\tem\2\caj2pdf-samples` 并更新 `local_paths.json`。
@@ -72,18 +74,36 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
   - 关闭数据库并重新打开后，56 份任务状态、设置与日志完整恢复；未完成的运行态任务可自动恢复并清理残留临时文件。
   - 实测启动 `web` 服务验证主页面与局域网口令登录页渲染正常；`ruff`、`mypy`（28 个源文件）与快速测试全部通过。
 
+## 阶段 3：图像形式的页面
+
+状态：已完成（2026-12-06，待用户检查点抽检输出 PDF）。
+
+- 已解决的遗留事项（对应 `HANDOVER.md` §8.1–8.3）：
+  - 重构 `core/_jbig1_kernel.py` 与 `core/jbig1.py` 为按行流式 3 行缓冲 `Type0Decoder`（numba 路径与纯 Python 参照路径均在每行前检查 `Cancellation`，输出错误按 `Hnc8Stage.PDF` 分期，传入 `ContextBank` 在初始化时重置并在 `finish()` 回写）。
+  - 从 `core/hnc8/structure.py` 正式拆出 `core/hnc8/inflate.py`（`ExactInflate` / 精确长度与尾部字节校验）与 `core/hnc8/text.py`（坐标记录、`8003` 页尺寸、`0xd300`/`0xc000` 标记解码与多区域单 JPEG 处理），清理约 740 行临时代码。
+- 新增与接入模块：
+  - `core/pdf/`（`types.py`、`xref.py`、`writer.py`、`outline.py`、`document.py`）：流式 PDF 1.7 写出器（3 层 256 叉 `/Pages` 树、Annex C 上限校验、密/疏 xref、`BilevelImageWriter` DIB 填充裁剪与 Flate 压缩、JPEG `/DCTDecode` 透传与 YCbCr `/ColorTransform 1`、UTF-16BE 十六进制书签与 `/Info` 写出）。
+  - `core/hnc8/placement.py` 与 `core/hnc8/compose.py`：经验几何坐标（`72/742` 与 `72/300`）、页级 preflight 准入、重复图像描述符逐字节校验（`duplicate_of` 去重绘制）、Type-0/Type-1 顶行优先翻转与 Type-2 JPEG 底行优先保持、HN-A `/XYZ null null null` 书签导入、C8 `/Info`（`CNKI_DOI`/`CNKI_URL`）。
+  - `core/convert.py`、`core/inspect.py`（`CONVERTIBLE_FORMATS = {HN, C8}`）、`cli.py`（新增 `convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force]`，原子 `.caj2pdf.tmp` 落盘与默认防覆盖/防同文件覆盖）、`batch/engine.py`（`default_converter` 接入真实转换并映射 `UNSUPPORTED_FORMAT` 至 `UNSUPPORTED`）。
+- 验收与复核结果：
+  - 1,400 张真实 Type-0 JBIG1 图像完整流式验收（`test_jbig1_oracle.py -m full`）双 SHA-256 全部一致（31.95 秒）。
+  - 1,085 张 JPEG 元数据与清单逐条一致。
+  - 17 份不含 JBIG2 的图像样本（16 份 HN-A + 1 份 C8 `issue-33/test1.caj`，共 1,467 页）全量转换验收通过，`pypdf` 与 `pypdfium2` 校验页数、`/MediaBox`（误差 ≤ 0.1 pt）及 HN-A 书签数全部精确一致；目视渲染抽检 `discussion-issue-1/a.caj`（第 1、10 页）与 `issue-33/test1.caj`（第 1 页）方向、对齐与色彩均正常。
+  - 独立 Rust 对照复核发现并修复 9 项一致性差异（`compose.py` preflight 顺序与每页分配准入、`/Info` 键尾部 `\n` 拒绝、0 页 PDF 拒绝、`require_qm_table` 改为 `Malformed`、4 处错误偏移量、`convert.py` 移除无字体时的额外 `uses_native_text` 扫描并复用 `refused()`、`Type0Decoder` numba 路径重置并回写 `ContextBank`、负数 JPEG 长度拒绝），并补齐回归单测。
+  - 修复后复验：`ruff check .` 全通过、`mypy`（39 个源文件）0 问题、默认快速测试 **723 通过**（30 个 `@pytest.mark.full` 跳过，含代表性 C8 `issue-33/test1.caj` 与 HN-A `issue-47/` 转换及 CLI/批处理真实转换测试），全部 10 份延后样本（4 份 JBIG2 + 6 份原生文本）复验均按 `caj2pdf-rust` 无字体路径精确报错（9 份 `UnsupportedFormatError`，`issue-66` 报 `MalformedError: unsupported compressed text header`）。（注：全量 17 份 1,467 页测试在最后一次 9 项小修复前已完整跑通，修复后仅复跑了其中 2 份代表样本与全部 10 份延后样本。）
+
 ## 留到后续阶段处理的事项
 
 详细的说明见 `HANDOVER.md` 第 8 节。
 
-- 用 numba 解码时，解码过程中不检查取消请求；解码结果整体保存在内存里。阶段 3 实现按行输出的解码器时解决。
-- `core/hnc8/structure.py` 中有文字记录、压缩数据和原生记录解析的临时移植代码，阶段 3、7 应建立正式模块并替换。
-- PDF、CAJ、KDH 还没有读取代码：`inspect` 对它们只报告格式，页数和目录为未知；当前版本不能转换任何格式。
-  `core/inspect.py` 中的 `CONVERTIBLE_FORMATS` 列出了当前版本能转换的格式，每实现一种就加入。
+- `core/hnc8/structure.py` 中仍保留原生文本记录（`native.rs`）的临时框架解析代码，待阶段 7 建立正式原生文本模块后替换。
+- Type-3 JBIG2 图像尚未实现（阶段 4，影响 4 份 HN/C8 样本）。
+- PDF、CAJ、KDH 还没有读取和转换代码（阶段 5、6）：`inspect` 对它们只报告格式，页数和目录为未知。
+- C8 / HN-B 原生文字页与 C8 URI 链接尚未实现（阶段 7，影响 6 份 HN/C8 样本；本机已检测到 `CAJViewer9.0/Resource/cajfonts` 全部 9 个 `HG*_CNKI` 字体与 Windows 系统字体）。
 - 压缩数据损坏时，报错的位置和具体原因可能与参考项目不同（使用了不同的解码库）。
-- `pyproject.toml` 的作者字段由 uv 根据本机的 Git 配置自动填入。如果以后要公开发布，需要有意识地决定是否保留。
+- `pyproject.toml` 的作者字段保留现有配置（`Boris007 <450118331@qq.com>`）。
 
 ## 下一步
 
-1. **阶段 2 检查点**：用户试用桌面/浏览器界面，对外观和操作方式提出意见。
-2. **阶段 3**：图像形式的页面（PDF 写出、JBIG1 按行流式解码、JPEG 嵌入、页面合成与 HN-A 书签导入）。
+1. **阶段 3 检查点**：用户抽检生成的 HN-A / C8 PDF（打开方式、清晰度、页面尺寸与书签）。
+2. **阶段 4**：JBIG2（Type-3）图像解码，补齐剩余 4 份图像型 HN/C8 样本。

@@ -6,21 +6,12 @@ Each image holds `height` rows.  A row starts with one control decision: it
 either copies the previous row, or codes every pixel with a ten-pixel
 three-line context.
 
-The preflight runs the checks of `check_span`, `Type0Decoder::new` and
-`checked_info` in the Rust order and raises the same kinds at the same
-offsets, located in the HN/C8 context.  The payload is indexed relative to
-itself; a bare payload has image offset zero, and `image_offset` names the
-source offset of a payload read from elsewhere, so that errors name source
-positions as the Rust decoder does.  The resource limits come from a `Limits`
-object.  `DecodeError` is an alias of `MalformedError`
-(re-exported from `qm`): it is the Rust kind of the decoder's argument errors,
-while unsupported headers are `UnsupportedFormatError`, a span no longer than
-the wrapper is `TruncatedError` and an exceeded bound is `LimitExceededError`.
-
-The Rust decoder streams every row to a sink and holds three rows at a time;
-this port returns all rows as a list, so before decoding it bounds the memory
-that list will occupy by `Limits.max_allocation_bytes`.  Stage 3 replaces the
-collected form with the streaming decoder of jbig1.rs.
+`Type0Decoder` streams rows one by one to a `ByteSink`, holding only three
+DIB-stride rows in memory and checking cancellation before every row (even when
+accelerated by numba).  `read_type0_info` validates the span and reads only the
+48-byte DIB wrapper from a `RangedSource`.  `decode_type0` and
+`decode_type0_reference` remain available for callers and tests that inspect
+collected rows in memory.
 """
 
 from __future__ import annotations
@@ -35,14 +26,27 @@ from .error import (
     HNC8,
     U64_MAX,
     Caj2pdfError,
+    ErrorKind,
+    Hnc8Context,
+    Hnc8Stage,
     LimitExceededError,
     cancelled,
+    from_os_error,
     limit,
     malformed,
     truncated,
     unsupported,
 )
-from .iosrc import NEVER_CANCEL, Cancellation
+from .iosrc import (
+    NEVER_CANCEL,
+    ByteCounter,
+    ByteSink,
+    Cancellation,
+    Payload,
+    RangedSource,
+    read_exact_at,
+    write_counted,
+)
 from .limits import Limits
 from .qm import CONTEXT_COUNT, CONTROL_CONTEXT, ArithmeticDecoder, ContextBank
 from .qm import DecodeError as _DecodeError
@@ -61,6 +65,8 @@ ROW_OVERHEAD_BYTES = 40
 """What one collected row costs beyond its bytes: the header of a `bytes` object
 (33 on a 64-bit CPython) and its slot in the list, rounded to "about 40"."""
 
+OUTSIDE_SOURCE = "image span is outside the source"
+
 # Kept for callers of the earlier API: the decoder's argument errors are `Malformed`.
 DecodeError = _DecodeError
 
@@ -68,6 +74,8 @@ _QE = np.array([state[0] for state in STANDARD_STATES], dtype=np.int32)
 _NLPS = np.array([state[1] for state in STANDARD_STATES], dtype=np.uint8)
 _NMPS = np.array([state[2] for state in STANDARD_STATES], dtype=np.uint8)
 _SW = np.array([1 if state[3] else 0 for state in STANDARD_STATES], dtype=np.uint8)
+
+_PDF_STAGE_CONTEXT = Hnc8Context(stage=Hnc8Stage.PDF)
 
 
 @dataclass(frozen=True)
@@ -81,23 +89,59 @@ class Type0Span:
 
 
 @dataclass(frozen=True)
+class CodedSpan:
+    """Source-absolute coded byte span following the 48-byte DIB wrapper (qm.rs)."""
+
+    offset: int
+    length: int
+
+
+@dataclass(frozen=True)
+class ArithmeticSnapshot:
+    """Progress snapshot of the QM arithmetic decoder (qm.rs)."""
+
+    input_offset: int
+    bytes_consumed: int
+    synthesized_inputs: int
+    symbols_decoded: int
+
+
+@dataclass(frozen=True)
 class Type0Info:
-    """Checked DIB geometry."""
+    """Checked DIB geometry (`dib_stride` is aliased as `stride`)."""
 
     width: int
     height: int
     stride: int
     visible_bytes: int
 
+    @property
+    def dib_stride(self) -> int:
+        return self.stride
+
+
+@dataclass(frozen=True)
+class Type0Progress:
+    """Streaming progress snapshot (`jbig1.rs:40-45`)."""
+
+    info: Type0Info
+    rows_written: int
+    output_bytes_written: int
+    arithmetic: ArithmeticSnapshot
+
+
+@dataclass(frozen=True)
+class Type0Report:
+    """Final report returned by `Type0Decoder.finish()` (`jbig1.rs:48-52`)."""
+
+    image: Type0Span
+    coded: CodedSpan
+    progress: Type0Progress
+
 
 @dataclass
 class Type0Result:
-    """Decoded rows in display order, `Type0Info.stride` bytes each.
-
-    Every row is collected in memory, bounded by `Limits.max_allocation_bytes`
-    (`_check_collected_rows`); stage 3 replaces this collected form with a
-    streaming decoder that hands every row to a sink, as jbig1.rs does.
-    """
+    """Decoded rows in display order, `Type0Info.stride` bytes each (collected form)."""
 
     info: Type0Info
     rows: list[bytes]
@@ -119,6 +163,13 @@ def _limit(offset: int, resource: str, maximum: int, attempted: int) -> Caj2pdfE
 
 def _cancelled(offset: int) -> Caj2pdfError:
     return cancelled().with_offset(offset).within(HNC8)
+
+
+def _sink_error(error: Caj2pdfError, offset: int) -> Caj2pdfError:
+    """A refused sink write is reported at the PDF stage (`jbig1.rs:76-90`)."""
+    if error.kind is ErrorKind.CANCELLED:
+        return _cancelled(offset)
+    return error.or_at(offset, _PDF_STAGE_CONTEXT)
 
 
 def _checked_u64(value: int, offset: int, reason: str) -> int:
@@ -163,12 +214,7 @@ def check_span(
 
 
 def checked_info(header: bytes, base: int = 0, limits: Limits | None = None) -> Type0Info:
-    """Validate the 48-byte DIB wrapper exactly as the reference project does (jbig1.rs:107-200).
-
-    `base` is the image's source offset.  Rust receives a fixed 48-byte array;
-    a shorter header here means the decoder's header extraction failed, whose
-    error (`Type0Decoder::new`, jbig1.rs:359-362) is raised.
-    """
+    """Validate the 48-byte DIB wrapper exactly as the reference project does (jbig1.rs:107-200)."""
     if len(header) < DIB_BYTES:
         raise _malformed(base, OUTSIDE_SOURCE)
     limits = Limits() if limits is None else limits
@@ -208,19 +254,39 @@ def checked_info(header: bytes, base: int = 0, limits: Limits | None = None) -> 
     return Type0Info(width, height, stride, visible)
 
 
-OUTSIDE_SOURCE = "image span is outside the source"
+def read_type0_info(
+    source: RangedSource,
+    image: Type0Span,
+    limits: Limits | None = None,
+    cancellation: Cancellation = NEVER_CANCEL,
+) -> Type0Info:
+    """Validate one type-0 span and read only its 48-byte DIB wrapper (`jbig1.rs:313-321`)."""
+    resolved_limits = Limits() if limits is None else limits
+    check_span(source.size(), image, resolved_limits, cancellation)
+    header = bytearray()
+    done = 0
+    while done < DIB_BYTES:
+        count = min(DIB_BYTES - done, resolved_limits.io_chunk_bytes)
+        absolute = image.offset + done
+        try:
+            chunk = read_exact_at(source, absolute, count, resolved_limits, cancellation)
+        except Caj2pdfError as error:
+            raise error.or_at(absolute, HNC8) from None
+        header.extend(chunk)
+        done += count
+    return checked_info(bytes(header), image.offset, resolved_limits)
+
+
+def _check_blank_row(stride: int, offset: int, limits: Limits) -> None:
+    """`blank_row` (`jbig1.rs:202-211`): check single-row buffer allocation."""
+    try:
+        limits.check_allocation(stride)
+    except LimitExceededError as error:
+        raise error.with_offset(offset).within(HNC8) from None
 
 
 def _check_collected_rows(info: Type0Info, image_offset: int, limits: Limits) -> None:
-    """Bound the memory the collected rows will occupy by `max_allocation_bytes`.
-
-    The Rust decoder streams its rows to a sink and never holds them all; this
-    port returns them as a list, so the stride times the height plus about
-    `ROW_OVERHEAD_BYTES` per row is checked through `Limits.check_allocation`
-    before any row is decoded, and located like the preflight limits of
-    `checked_info` (at the DIB dimensions, in HN/C8).  Stage 3 replaces the
-    collected form with a streaming one.
-    """
+    """Bound the memory a collected row list occupies (`decode_type0` convenience wrapper)."""
     attempted = (info.stride + ROW_OVERHEAD_BYTES) * info.height
     try:
         limits.check_allocation(attempted)
@@ -228,56 +294,10 @@ def _check_collected_rows(info: Type0Info, image_offset: int, limits: Limits) ->
         raise error.with_offset(image_offset + 4).within(HNC8) from None
 
 
-def _preflight(
-    payload: bytes,
-    image_offset: int,
-    record_type: int,
-    limits: Limits | None,
-    cancellation: Cancellation,
-) -> tuple[Type0Info, Limits]:
-    """`check_span`, the header checks of `Type0Decoder::new` and the bound on the
-    collected rows, for a bare payload."""
-    limits = Limits() if limits is None else limits
-    image = Type0Span(record_type, image_offset, len(payload))
-    check_span(image_offset + len(payload), image, limits, cancellation)
-    info = checked_info(payload[:DIB_BYTES], image_offset, limits)
-    _check_collected_rows(info, image_offset, limits)
-    return info, limits
-
-
-def _rebased(error: Caj2pdfError, image_offset: int) -> Caj2pdfError:
-    """Move an error the decoder located within the payload to its source position.
-
-    The payload is indexed relative to itself, so the decoder's offsets count
-    from the image; Rust addresses the whole input, so its offsets are absolute.
-    """
+def _rebased(error: Caj2pdfError, base_offset: int) -> Caj2pdfError:
     if error.offset is None:
         return error
-    return error.with_offset(error.offset + image_offset)
-
-
-def _new_decoder(payload: bytes, image_offset: int, limits: Limits | None) -> ArithmeticDecoder:
-    """Start the arithmetic decoder over the coded span, locating its errors as jbig1.rs:371-372."""
-    coded_offset = image_offset + DIB_BYTES
-    try:
-        return ArithmeticDecoder(
-            payload,
-            DIB_BYTES,
-            len(payload) - DIB_BYTES,
-            ContextBank(limits=limits),
-            limits=limits,
-        )
-    except Caj2pdfError as error:
-        raise _rebased(error, image_offset).or_at(coded_offset, HNC8) from None
-
-
-def _decode_symbol(decoder: ArithmeticDecoder, context: int, image_offset: int) -> bool:
-    """`Type0Decoder::failed` (jbig1.rs:398-401): locate a decode error at the next
-    coded byte's source position, in the HN/C8 context."""
-    try:
-        return decoder.decode_symbol(context)
-    except Caj2pdfError as error:
-        raise error.or_at(decoder.input_offset + image_offset, HNC8) from None
+    return error.with_offset(error.offset + base_offset)
 
 
 def _pixel(row: bytes | bytearray, width: int, x: int) -> int:
@@ -299,6 +319,282 @@ def _three_line_context(
     return cx
 
 
+class Type0Decoder:
+    """Streaming type-0 row decoder (`jbig1.rs:325-485`).
+
+    Holds only three DIB-stride rows in memory, writes each decoded row to
+    `sink` via `write_counted`, and checks `cancellation` before every row in
+    both the numba-accelerated path and the plain-Python reference path.
+    """
+
+    def __init__(
+        self,
+        input_payload: Payload | bytes,
+        image: Type0Span,
+        sink: ByteSink,
+        *,
+        contexts: ContextBank | None = None,
+        limits: Limits | None = None,
+        cancellation: Cancellation = NEVER_CANCEL,
+        use_numba: bool = True,
+    ) -> None:
+        resolved_limits = Limits() if limits is None else limits
+        payload = (
+            input_payload
+            if isinstance(input_payload, Payload)
+            else Payload(0, input_payload)
+        )
+        check_span(payload.size(), image, resolved_limits, cancellation)
+        if contexts is not None and len(contexts.state_index) != CONTEXT_COUNT:
+            raise _malformed(image.offset, "expected exactly 1024 arithmetic contexts")
+
+        header = payload.get(image.offset, DIB_BYTES)
+        if header is None or len(header) != DIB_BYTES:
+            raise _malformed(image.offset, OUTSIDE_SOURCE)
+        info = checked_info(header, image.offset, resolved_limits)
+
+        # Three row buffers (`jbig1.rs:364-366`)
+        for _ in range(3):
+            _check_blank_row(info.stride, image.offset, resolved_limits)
+
+        coded = CodedSpan(image.offset + DIB_BYTES, image.length - DIB_BYTES)
+        coded_bytes = payload.get(coded.offset, coded.length)
+        if coded_bytes is None:
+            raise _malformed(coded.offset, "coded span is outside the source")
+
+        try:
+            resolved_limits.check_input_size(coded.length)
+        except LimitExceededError as error:
+            raise error.with_offset(coded.offset).within(HNC8) from None
+
+        self._sink = sink
+        self._limits = resolved_limits
+        self._cancellation = cancellation
+        self._image = image
+        self._coded = coded
+        self._info = info
+        self._use_numba = use_numba
+        self._rows_written = 0
+        self._output_counter = ByteCounter(0)
+        self._finished = False
+
+        if use_numba:
+            from . import _jbig1_kernel as _kernel
+
+            self._kernel = _kernel
+            if contexts is None:
+                # Match ContextBank's allocation check (`arith.rs`).
+                try:
+                    resolved_limits.check_allocation(CONTEXT_COUNT * CONTEXT_STATE_BYTES)
+                except LimitExceededError as error:
+                    raise error.or_at(coded.offset, HNC8) from None
+            self._caller_contexts: ContextBank | None = contexts
+            if contexts is not None:
+                contexts.reset()
+            self._coded_arr = np.frombuffer(coded_bytes, dtype=np.uint8)
+            self._state_index = np.zeros(CONTEXT_COUNT, dtype=np.int32)
+            self._mps = np.zeros(CONTEXT_COUNT, dtype=np.uint8)
+            self._np_prev2 = np.zeros(info.stride, dtype=np.uint8)
+            self._np_prev = np.zeros(info.stride, dtype=np.uint8)
+            self._np_curr = np.zeros(info.stride, dtype=np.uint8)
+            pos, interval, code, counter, synth = _kernel.init_registers(self._coded_arr)
+            self._pos = int(pos)
+            self._interval = int(interval)
+            self._code = int(code)
+            self._counter = int(counter)
+            self._synth = int(synth)
+            self._symbols = 0
+            self._arith: ArithmeticDecoder | None = None
+        else:
+            self._caller_contexts = None
+            bank = ContextBank(limits=resolved_limits) if contexts is None else contexts
+            try:
+                self._arith = ArithmeticDecoder(
+                    coded_bytes, 0, coded.length, bank, limits=resolved_limits
+                )
+            except Caj2pdfError as error:
+                raise _rebased(error, coded.offset).or_at(coded.offset, HNC8) from None
+            self._py_prev2 = bytearray(info.stride)
+            self._py_prev = bytearray(info.stride)
+            self._py_curr = bytearray(info.stride)
+
+    @property
+    def info(self) -> Type0Info:
+        return self._info
+
+    def _snapshot(self) -> ArithmeticSnapshot:
+        if self._arith is not None:
+            return ArithmeticSnapshot(
+                input_offset=self._coded.offset + self._arith.physical_bytes_consumed,
+                bytes_consumed=self._arith.physical_bytes_consumed,
+                synthesized_inputs=self._arith.synthesized_inputs,
+                symbols_decoded=self._arith.symbols_decoded,
+            )
+        return ArithmeticSnapshot(
+            input_offset=self._coded.offset + self._pos,
+            bytes_consumed=self._pos,
+            synthesized_inputs=self._synth,
+            symbols_decoded=self._symbols,
+        )
+
+    def progress(self) -> Type0Progress:
+        """Current row and arithmetic decoder snapshot (`jbig1.rs:389-396`)."""
+        return Type0Progress(
+            info=self._info,
+            rows_written=self._rows_written,
+            output_bytes_written=self._output_counter.value,
+            arithmetic=self._snapshot(),
+        )
+
+    def decode_next_row(self) -> bool:
+        """Decode and write one display-order DIB-stride row (`jbig1.rs:404-449`)."""
+        if self._rows_written == self._info.height:
+            return False
+        current_offset = self._snapshot().input_offset
+        if self._cancellation.is_cancelled():
+            raise _cancelled(current_offset)
+
+        if self._arith is not None:
+            self._py_curr[:] = b"\x00" * self._info.stride
+            if self._decode_ref_symbol(CONTROL_CONTEXT):
+                self._py_curr[:] = self._py_prev
+            else:
+                width = self._info.width
+                for x in range(width):
+                    cx = _three_line_context(
+                        self._py_prev2, self._py_prev, self._py_curr, width, x
+                    )
+                    if self._decode_ref_symbol(cx):
+                        self._py_curr[x // 8] |= 0x80 >> (x % 8)
+            row_view: bytes | bytearray | memoryview = self._py_curr
+        else:
+            (
+                pos,
+                interval,
+                code,
+                counter,
+                synth,
+                symbols,
+            ) = self._kernel.decode_one_row(
+                self._coded_arr,
+                self._info.width,
+                self._state_index,
+                self._mps,
+                self._np_prev2,
+                self._np_prev,
+                self._np_curr,
+                _QE,
+                _NLPS,
+                _NMPS,
+                _SW,
+                self._pos,
+                self._interval,
+                self._code,
+                self._counter,
+                self._synth,
+                self._symbols,
+            )
+            self._pos = int(pos)
+            self._interval = int(interval)
+            self._code = int(code)
+            self._counter = int(counter)
+            self._synth = int(synth)
+            self._symbols = int(symbols)
+            row_view = self._np_curr.data
+
+        after_offset = self._snapshot().input_offset
+        try:
+            write_counted(
+                self._sink,
+                row_view,
+                self._limits,
+                self._output_counter,
+                self._cancellation,
+            )
+        except Caj2pdfError as error:
+            raise _sink_error(error, after_offset) from None
+
+        if self._arith is not None:
+            self._py_prev2, self._py_prev, self._py_curr = (
+                self._py_prev,
+                self._py_curr,
+                self._py_prev2,
+            )
+        else:
+            self._np_prev2, self._np_prev, self._np_curr = (
+                self._np_prev,
+                self._np_curr,
+                self._np_prev2,
+            )
+        self._rows_written += 1
+        return True
+
+    def _decode_ref_symbol(self, context: int) -> bool:
+        assert self._arith is not None
+        try:
+            return self._arith.decode_symbol(context)
+        except Caj2pdfError as error:
+            raise _rebased(error, self._coded.offset).or_at(
+                self._snapshot().input_offset, HNC8
+            ) from None
+
+    def finish(self) -> Type0Report:
+        """Validate row count and flush the destination (`jbig1.rs:452-484`)."""
+        snap = self._snapshot()
+        offset = snap.input_offset
+        if self._finished:
+            raise _malformed(offset, "type-0 decoder already finished")
+        if self._rows_written != self._info.height:
+            raise _malformed(offset, "not all type-0 rows were decoded")
+        if self._cancellation.is_cancelled():
+            raise _cancelled(offset)
+        if self._arith is not None:
+            try:
+                self._arith.finish(snap.symbols_decoded)
+            except Caj2pdfError as error:
+                raise _rebased(error, self._coded.offset).or_at(offset, HNC8) from None
+        elif self._caller_contexts is not None:
+            self._caller_contexts.state_index[:] = self._state_index.tolist()
+            self._caller_contexts.mps[:] = [bool(v) for v in self._mps.tolist()]
+        flush = getattr(self._sink, "flush", None)
+        if flush is not None:
+            try:
+                flush()
+            except OSError as exc:
+                raise _sink_error(from_os_error(exc), offset) from None
+            except Caj2pdfError as error:
+                raise _sink_error(error, offset) from None
+        if self._cancellation.is_cancelled():
+            raise _cancelled(offset)
+        self._finished = True
+        return Type0Report(
+            image=self._image,
+            coded=self._coded,
+            progress=Type0Progress(
+                info=self._info,
+                rows_written=self._rows_written,
+                output_bytes_written=self._output_counter.value,
+                arithmetic=snap,
+            ),
+        )
+
+
+class _RowCollector:
+    """Internal sink collecting fixed-stride rows for `decode_type0`."""
+
+    def __init__(self, stride: int) -> None:
+        self._stride = stride
+        self._buffer = bytearray()
+        self.rows: list[bytes] = []
+
+    def write(self, data: bytes, /) -> int:
+        self._buffer.extend(data)
+        while len(self._buffer) >= self._stride:
+            self.rows.append(bytes(self._buffer[: self._stride]))
+            del self._buffer[: self._stride]
+        return len(data)
+
+
 def decode_type0_reference(
     payload: bytes,
     *,
@@ -307,31 +603,15 @@ def decode_type0_reference(
     limits: Limits | None = None,
     cancellation: Cancellation = NEVER_CANCEL,
 ) -> Type0Result:
-    """Decode with the plain-Python reference decoder (slow; used to check the kernel).
-
-    The cancellation is checked before every row, as jbig1.rs:406-408 does, and
-    a cancellation is reported at the next coded byte's source position.
-    """
-    image_offset = _image_offset(image_offset)
-    info, limits = _preflight(payload, image_offset, record_type, limits, cancellation)
-    decoder = _new_decoder(payload, image_offset, limits)
-    previous_two = bytearray(info.stride)
-    previous = bytearray(info.stride)
-    rows: list[bytes] = []
-    for _ in range(info.height):
-        if cancellation.is_cancelled():
-            raise _cancelled(decoder.input_offset + image_offset)
-        current = bytearray(info.stride)
-        if _decode_symbol(decoder, CONTROL_CONTEXT, image_offset):
-            current[:] = previous
-        else:
-            for x in range(info.width):
-                context = _three_line_context(previous_two, previous, current, info.width, x)
-                if _decode_symbol(decoder, context, image_offset):
-                    current[x // 8] |= 0x80 >> (x % 8)
-        rows.append(bytes(current))
-        previous_two, previous = previous, current
-    return Type0Result(info, rows, decoder.symbols_decoded, decoder.physical_bytes_consumed)
+    """Decode with the plain-Python reference decoder (`use_numba=False`)."""
+    return decode_type0(
+        payload,
+        use_numba=False,
+        image_offset=image_offset,
+        record_type=record_type,
+        limits=limits,
+        cancellation=cancellation,
+    )
 
 
 def decode_type0(
@@ -343,39 +623,39 @@ def decode_type0(
     limits: Limits | None = None,
     cancellation: Cancellation = NEVER_CANCEL,
 ) -> Type0Result:
-    """Decode one type-0 image payload (DIB wrapper followed by its coded span).
+    """Decode one type-0 image payload into collected display-order rows.
 
-    `use_numba` selects the numba kernel, which decodes every row in one call
-    that cannot be interrupted: the cancellation is checked by the preflight
-    before the call and once more after it, at the last coded byte's source
-    position, but not between rows.  `use_numba=False` runs the reference
-    decoder, which checks before every row.  Both collect the rows into a list
-    bounded by `Limits.max_allocation_bytes`; stage 3 replaces the collected
-    form with a streaming decoder.
+    Uses `Type0Decoder` underneath so both `use_numba=True` and `use_numba=False`
+    check cancellation before every row.  For zero-buffering streaming output
+    into a PDF writer, construct `Type0Decoder` directly.
     """
     image_offset = _image_offset(image_offset)
-    if not use_numba:
-        return decode_type0_reference(
-            payload,
-            image_offset=image_offset,
-            record_type=record_type,
-            limits=limits,
-            cancellation=cancellation,
-        )
-    info, limits = _preflight(payload, image_offset, record_type, limits, cancellation)
-    from . import _jbig1_kernel as _kernel
+    resolved_limits = Limits() if limits is None else limits
+    span = Type0Span(record_type, image_offset, len(payload))
+    # Validate geometry before allocating the row collector without double-counting cancellation.
+    check_span(image_offset + len(payload), span, resolved_limits, NEVER_CANCEL)
+    info = checked_info(payload[:DIB_BYTES], image_offset, resolved_limits)
+    if not cancellation.is_cancelled():
+        _check_collected_rows(info, image_offset, resolved_limits)
 
-    coded = np.frombuffer(payload, dtype=np.uint8, count=len(payload) - DIB_BYTES, offset=DIB_BYTES)
-    decoded, consumed, symbols = _kernel.decode_rows(
-        coded, info.width, info.height, _QE, _NLPS, _NMPS, _SW
+    collector = _RowCollector(info.stride)
+    decoder = Type0Decoder(
+        Payload(image_offset, payload),
+        span,
+        collector,
+        limits=resolved_limits,
+        cancellation=cancellation,
+        use_numba=use_numba,
     )
-    if cancellation.is_cancelled():
-        raise _cancelled(image_offset + DIB_BYTES + int(consumed))
+    while decoder.decode_next_row():
+        pass
+    report = decoder.finish()
+    snap = report.progress.arithmetic
     return Type0Result(
-        info,
-        [decoded[row].tobytes() for row in range(info.height)],
-        int(symbols),
-        int(consumed),
+        info=info,
+        rows=collector.rows,
+        symbols_decoded=snap.symbols_decoded,
+        coded_bytes_consumed=snap.bytes_consumed,
     )
 
 
@@ -401,9 +681,15 @@ __all__ = [
     "CONTEXT_COUNT",
     "CONTEXT_STATE_BYTES",
     "DIB_BYTES",
-    "DecodeError",
+    "ROW_OVERHEAD_BYTES",
     "TYPE0_WORKING_FIXED_BYTES",
+    "ArithmeticSnapshot",
+    "CodedSpan",
+    "DecodeError",
+    "Type0Decoder",
     "Type0Info",
+    "Type0Progress",
+    "Type0Report",
     "Type0Result",
     "Type0Span",
     "check_span",
@@ -411,4 +697,5 @@ __all__ = [
     "decode_type0",
     "decode_type0_reference",
     "dib_hashes",
+    "read_type0_info",
 ]

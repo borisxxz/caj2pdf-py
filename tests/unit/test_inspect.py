@@ -387,17 +387,36 @@ def test_families_without_readers_report_unknown_counts(
     assert info.input_bytes_read > 0
 
 
-def test_this_build_converts_nothing_and_says_so() -> None:
-    """No conversion is ported (`CONVERTIBLE_FORMATS` is empty): every family
-    reports `conversion_supported` false, a reason and a "not supported" line.
-    Only CAA keeps the reason the reference gives it, which describes the
-    input; every other family, HN and C8 included, is "not-implemented"."""
-    assert CONVERTIBLE_FORMATS == frozenset()
+def test_this_build_converts_hn_and_c8_and_says_so() -> None:
+    """Stage 3 ports image-based HN and C8 conversion: those two families report
+    `conversion_supported` true, no reason and an "experimental" line (the
+    reference's wording for them).  Every other family stays unsupported; CAA
+    keeps the reason the reference gives it, which describes the input."""
+    assert CONVERTIBLE_FORMATS == frozenset({InputFormat.HN, InputFormat.C8})
     for format in InputFormat:
+        convertible = format in (InputFormat.HN, InputFormat.C8)
+        info = DocumentInfo.unknown(format)
+        measured = DocumentInfo(format, Variant.HN_B if format is InputFormat.HN else None, 1)
+        if convertible:
+            assert conversion_supported(format) is True, format
+            assert unsupported_reason(format) is None, format
+            assert render(True, info, False) == (
+                '{"schema_version":1,"format":"'
+                + format.name
+                + '","variant":null,"conversion_supported":true,'
+                '"page_count":null,"has_outline":null,"bookmark_count":null,'
+                '"outline_warnings":null}\n'
+            ), format
+            assert render(False, info, False) == (
+                f"Format: {format.name}\nConversion: experimental\n"
+                "Pages: unknown\nOutline: unknown\n"
+            ), format
+            assert '"conversion_supported":true,' in render(True, measured, False), format
+            assert "\nConversion: experimental" in render(False, measured, False), format
+            continue
         reason = "target-descriptor" if format is InputFormat.CAA else "not-implemented"
         assert conversion_supported(format) is False, format
         assert unsupported_reason(format) == reason, format
-        info = DocumentInfo.unknown(format)
         assert render(True, info, False) == (
             '{"schema_version":1,"format":"'
             + format.name
@@ -414,7 +433,6 @@ def test_this_build_converts_nothing_and_says_so() -> None:
             f"Format: {format.name}\n{line}\nPages: unknown\nOutline: unknown\n"
         ), format
         # The conversion facts do not depend on what else the report knows.
-        measured = DocumentInfo(format, Variant.HN_B if format is InputFormat.HN else None, 1)
         assert '"conversion_supported":false,' in render(True, measured, False), format
         assert "\nConversion: not supported" in render(False, measured, False), format
 
@@ -662,9 +680,9 @@ def test_json_tree_clamps_a_skipped_parent_and_handles_empty_outlines() -> None:
 def test_json_report_uses_null_for_unknown_fields() -> None:
     info = DocumentInfo(InputFormat.C8, variant=Variant.C8, page_count=1)
     assert render(True, info, True) == (
-        '{"schema_version":1,"format":"C8","variant":"C8","conversion_supported":false,'
+        '{"schema_version":1,"format":"C8","variant":"C8","conversion_supported":true,'
         '"page_count":1,"has_outline":null,"bookmark_count":null,"bookmarks":null,'
-        '"outline_warnings":null,"unsupported_reason":"not-implemented"}\n'
+        '"outline_warnings":null}\n'
     )
 
 
@@ -693,10 +711,10 @@ def test_text_report_describes_unknown_fields() -> None:
     info.variant = Variant.HN_A
     info.has_outline = False
     text = render(False, info, False)
-    # HN is read here but not converted: the line says so, as for every family.
-    assert text.startswith("Format: HN\nVariant: HN-A\nConversion: not supported\n")
+    # HN is convertible in this build (image pages): the line says "experimental".
+    assert text.startswith("Format: HN\nVariant: HN-A\nConversion: experimental\n")
     assert "Outline: no\n" in text
-    assert '"conversion_supported":false,' in render(True, info, False)
+    assert '"conversion_supported":true,' in render(True, info, False)
     info.format = InputFormat.CAA
     assert "Conversion: not supported (target descriptor; obtain the referenced document)\n" in (
         render(False, info, False)
@@ -745,7 +763,7 @@ def test_outline_warnings_list_bounded_locations_then_a_summary() -> None:
 def test_application_info_is_reported_only_when_read() -> None:
     info = c8_package("ID\x1b", 'http://example.invalid/"q"')
     assert render(True, info, False).endswith(
-        ',"outline_warnings":null,"unsupported_reason":"not-implemented",'
+        ',"outline_warnings":null,'
         '"application_info":{"doi":"ID\\u001b",'
         '"url":"http://example.invalid/\\"q\\"","note_count":2}}\n'
     )
@@ -754,7 +772,7 @@ def test_application_info_is_reported_only_when_read() -> None:
     )
     empty = c8_package(None, None)
     assert render(True, empty, False).endswith(
-        '"unsupported_reason":"not-implemented","application_info":{"doi":null,"url":null,'
+        '"outline_warnings":null,"application_info":{"doi":null,"url":null,'
         '"note_count":2}}\n'
     )
     assert render(False, empty, False).endswith("Outline: unknown\nNotes: 2\n")
@@ -766,7 +784,7 @@ def test_application_info_is_reported_only_when_read() -> None:
     json = render(True, both, False, True)
     text = render(False, both, False, True)
     assert (
-        '"outline_warnings":null,"unsupported_reason":"not-implemented",'
+        '"outline_warnings":null,'
         '"application_info":{"doi":"I","url":null,'
         '"note_count":2},"structure":{"page_index_offset":80,' in json
     )
@@ -808,7 +826,7 @@ def test_page_reports_stream_spans_counts_and_errors() -> None:
     tail = type("Tail", (), {"offset": 99, "length": None})()
     info = hnc8_structure(tail)
     assert rendered_pages(False, info) == (
-        "Format: C8\nVariant: C8\nConversion: not supported\nPages: 2\nOutline: unknown\n"
+        "Format: C8\nVariant: C8\nConversion: experimental\nPages: 2\nOutline: unknown\n"
         "Page index: 80+40 (20-byte rows)\nNative mode: 23112\nNative origin: unknown\n"
         "Page size: 5901 8354\nApplication info: declared at 99, outside the input\n"
         "Page 1: text 120+9, images [type 3 at 141+7, type 2 at 160+7], "
@@ -816,9 +834,8 @@ def test_page_reports_stream_spans_counts_and_errors() -> None:
         "Page 2: text 167+9, images [type 0 at 188+7], error: bad descriptor\n"
     )
     assert rendered_pages(True, info) == (
-        '{"schema_version":1,"format":"C8","variant":"C8","conversion_supported":false,'
+        '{"schema_version":1,"format":"C8","variant":"C8","conversion_supported":true,'
         '"page_count":2,"has_outline":null,"bookmark_count":null,"outline_warnings":null,'
-        '"unsupported_reason":"not-implemented",'
         '"structure":{"page_index_offset":80,"page_index_length":40,"page_row_bytes":20,'
         '"native_mode":23112,"native_origin":null,"page_size":[5901,8354],'
         '"application_info":{"offset":99,"length":null}},"pages":['

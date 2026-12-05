@@ -1,18 +1,16 @@
-"""The command line of this build: `python -m caj2pdf_py inspect INPUT [options]`.
+"""The command line of this build: `convert`, `inspect`, `gui`, and `web`.
 
-Ports the inspect parts of the caj2pdf-rust command line (MIT licence): the
-argument rules of `crates/caj2pdf-cli/src/command.rs:231-248, 278-286` and
-their documented wording (`command.rs:567-617`), the input opening of
-`files.rs:86-123`, the refusals of `document.rs:42-61, 127-145, 201-225`, the
-output, warning and diagnostic flow of `main.rs:188-209, 240-251` and the
-cooperative cancellation of `signals.rs`.  This build has no conversion, so
-`inspect` is its only command and any other invocation is a usage error.
+Ports the argument rules, input opening, diagnostics, warning flow, and
+cooperative cancellation of `caj2pdf-rust` (`crates/caj2pdf-cli/src/`, MIT
+licence).  This build converts image-based HN and C8 documents (`convert`),
+inspects recognized document metadata (`inspect`), and launches the desktop
+(`gui`) or browser (`web`) NiceGUI batch workspace.
 
-Exit status: 0 for any recognized format (and for `--help` and `--version`),
-1 for an I/O failure, a malformed or unrecognized input or a failed standard
+Exit status: 0 on success (and for `--help` and `--version`), 1 for an I/O
+failure, an unsupported/malformed/unrecognized input, or a failed standard
 output, 2 for invalid arguments.  Diagnostics go to standard error as
-`caj2pdf: error: MESSAGE`; the report is written as UTF-8 bytes to standard
-output, so redirected output does not depend on the console code page.
+`caj2pdf: error: MESSAGE`; inspect reports are written as UTF-8 bytes to
+standard output, so redirected output does not depend on the console code page.
 """
 
 from __future__ import annotations
@@ -24,10 +22,13 @@ import signal
 import sys
 import tempfile
 import threading
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import BinaryIO, cast
 
+from .core.convert import ConvertOptions, convert
 from .core.detect import InputFormat, Progress
 from .core.error import Caj2pdfError, invalid
 from .core.hnc8 import ImageRecord, PageRecord, TextStructure
@@ -50,6 +51,7 @@ __all__ = [
     "EXIT_FAILURE",
     "EXIT_SUCCESS",
     "EXIT_USAGE",
+    "ConvertCommand",
     "GuiCommand",
     "Help",
     "InspectCommand",
@@ -73,18 +75,32 @@ EXIT_CANCELLED = 130
 COPY_CHUNK = 64 * 1024
 """Bytes read from standard input at a time while spooling it (files.rs:21)."""
 
-TOP_USAGE = """usage: caj2pdf inspect INPUT [--json] [--bookmarks] [--pages]
+TOP_USAGE = """usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force]
+       caj2pdf inspect INPUT [--json] [--bookmarks] [--pages]
        caj2pdf gui [--data-dir DIR]
        caj2pdf web [--host HOST] [--port PORT] [--no-open] [--data-dir DIR] [--password PWD]"""
 
-ABOUT = """Inspect CNKI CAJ-family documents and manage batch queues via desktop or web UI.
+ABOUT = """Convert and inspect CNKI CAJ-family documents via CLI, desktop window or web UI.
 
-This build (the Python port) only inspects documents; it does not convert any
-format to PDF yet. It recognizes CAJ, KDH, PDF, HN, C8, NH, TEB and CAA
-inputs, reads the metadata of HN and C8 documents and the outline of HN-A
-documents, and reports every format as not convertible.
+This build converts image-based HN and C8 documents to PDF, recognizes CAJ,
+KDH, PDF, HN, C8, NH, TEB and CAA inputs, and reads the metadata of HN and C8
+documents and the outline of HN-A documents.
 
 Exit status: 0 on success, 2 for invalid arguments, 1 for other failures."""
+
+CONVERT_HELP = """Convert a supported document to PDF
+
+Usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force]
+
+Arguments:
+  INPUT   Source document (- for standard input)
+
+Options:
+  -o, --output FILE   Output PDF path
+      --no-bookmarks  Omit document bookmarks
+  -f, --force         Overwrite an existing output file
+  -h, --help          Print help
+  -V, --version       Print version"""
 
 GUI_HELP = """Launch the desktop window (pywebview + NiceGUI)
 
@@ -154,6 +170,16 @@ class InspectCommand:
 
 
 @dataclass(frozen=True)
+class ConvertCommand:
+    """`caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force]`."""
+
+    input: str
+    output: str
+    bookmarks: bool = True
+    force: bool = False
+
+
+@dataclass(frozen=True)
 class GuiCommand:
     """`caj2pdf gui [--data-dir DIR]`."""
 
@@ -183,12 +209,14 @@ class Version:
     """The version line; exit status 0."""
 
 
-Command = InspectCommand | GuiCommand | WebCommand | Help | Version
+Command = InspectCommand | ConvertCommand | GuiCommand | WebCommand | Help | Version
 
 _FLAGS = ("--json", "--bookmarks", "--pages")
 """The inspect flags, each repeatable so that the last one wins (command.rs:236-247)."""
 
-_SUBCOMMAND_REFUSAL = "only the inspect, gui and web commands are available in this build"
+_SUBCOMMAND_REFUSAL = (
+    "only the convert, inspect, gui and web commands are available in this build"
+)
 
 
 def parse(args: Sequence[str]) -> Command:
@@ -202,6 +230,8 @@ def parse(args: Sequence[str]) -> Command:
     if name in ("-V", "--version"):
         _refuse_attached_value(name, assigned, value)
         return Version()
+    if args[0] == "convert":
+        return _parse_convert(args[1:])
     if args[0] == "inspect":
         return _parse_inspect(args[1:])
     if args[0] == "gui":
@@ -209,6 +239,57 @@ def parse(args: Sequence[str]) -> Command:
     if args[0] == "web":
         return _parse_web(args[1:])
     raise UsageError(_SUBCOMMAND_REFUSAL)
+
+
+def _parse_convert(args: Sequence[str]) -> Command:
+    source: str | None = None
+    output: str | None = None
+    bookmarks = True
+    force = False
+    positional_only = False
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if not positional_only and token == "--":
+            positional_only = True
+            index += 1
+            continue
+        if not positional_only and token.startswith("-") and token != "-":
+            name, assigned, value = token.partition("=")
+            if name in ("-h", "--help"):
+                _refuse_attached_value(name, assigned, value)
+                return Help(CONVERT_HELP + "\n")
+            if name in ("-V", "--version"):
+                _refuse_attached_value(name, assigned, value)
+                return Version()
+            if name in ("-o", "--output"):
+                output, index = _consume_option_value(args, index, name, assigned, value)
+                if not output:
+                    raise UsageError("empty path argument")
+                continue
+            if name == "--no-bookmarks":
+                _refuse_attached_value(name, assigned, value)
+                bookmarks = False
+                index += 1
+                continue
+            if name in ("-f", "--force"):
+                _refuse_attached_value(name, assigned, value)
+                force = True
+                index += 1
+                continue
+            raise UsageError(f"unrecognized option '{name}'")
+        if source is None:
+            source = token
+            index += 1
+            continue
+        raise UsageError(f"unexpected argument '{token}'")
+    if source is None:
+        raise UsageError("missing INPUT")
+    if not source:
+        raise UsageError("empty path argument")
+    if output is None:
+        raise UsageError("missing --output FILE")
+    return ConvertCommand(input=source, output=output, bookmarks=bookmarks, force=force)
 
 
 def _consume_option_value(
@@ -583,7 +664,102 @@ def run(
             access_password=command.password,
         )
         return EXIT_SUCCESS
+    if isinstance(command, ConvertCommand):
+        return _run_convert(command, stdin, stderr, cancellation)
     return _run_inspect(command, stdin, stdout, stderr, cancellation)
+
+
+def _run_convert(
+    command: ConvertCommand,
+    stdin: BinaryIO | None,
+    stderr: ByteSink,
+    cancellation: Cancellation,
+) -> int:
+    limits = Limits()
+    name = "standard input" if command.input == "-" else f"'{command.input}'"
+    out_path = Path(command.output)
+    if out_path.is_dir():
+        return _diagnose(stderr, f"'{command.output}' is a directory", EXIT_FAILURE)
+    if not command.force and out_path.exists():
+        return _diagnose(
+            stderr,
+            f"output '{command.output}' already exists (pass --force to overwrite)",
+            EXIT_FAILURE,
+        )
+    if command.input != "-" and out_path.exists():
+        try:
+            if os.path.samefile(command.input, out_path):
+                return _diagnose(
+                    stderr,
+                    "input and output must not refer to the same file",
+                    EXIT_FAILURE,
+                )
+        except OSError:
+            pass
+
+    try:
+        handle, close = _open_input(command.input, limits.max_input_bytes, stdin)
+    except InputFailure as error:
+        return _diagnose(stderr, error.message, EXIT_FAILURE)
+
+    tmp_path = out_path.with_name(f".{out_path.stem}.{uuid.uuid4().hex[:8]}.caj2pdf.tmp")
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        progress = _Reported(cancellation)
+        try:
+            source = FileSource(handle)
+        except Caj2pdfError as error:
+            return _diagnose(stderr, f"cannot convert {name}: {error}", EXIT_FAILURE)
+        with open(tmp_path, "wb") as out_file:
+            report = convert(
+                source,
+                out_file,
+                limits,
+                progress,
+                ConvertOptions(include_bookmarks=command.bookmarks),
+            )
+        info_for_warnings = DocumentInfo(
+            format=report.format,
+            variant=report.variant,
+            outline=report.outline,
+            application_info=report.application_info,
+        )
+        try:
+            write_warnings(stderr, info_for_warnings)
+        except (OSError, ValueError):
+            pass
+        if not command.force and out_path.exists():
+            tmp_path.unlink(missing_ok=True)
+            return _diagnose(
+                stderr,
+                f"output '{command.output}' already exists (pass --force to overwrite)",
+                EXIT_FAILURE,
+            )
+        os.replace(tmp_path, out_path)
+        return EXIT_SUCCESS
+    except Caj2pdfError as error:
+        tmp_path.unlink(missing_ok=True)
+        empty = False
+        try:
+            handle.seek(0, os.SEEK_END)
+            empty = handle.tell() == 0
+        except OSError:
+            pass
+        return _diagnose(
+            stderr,
+            f"cannot convert {name}: {_describe(error, progress, empty)}",
+            EXIT_FAILURE,
+        )
+    except OSError as error:
+        tmp_path.unlink(missing_ok=True)
+        return _diagnose(
+            stderr,
+            f"cannot write '{command.output}': {_io_error_text(error)}",
+            EXIT_FAILURE,
+        )
+    finally:
+        tmp_path.unlink(missing_ok=True)
+        close()
 
 
 def _run_inspect(

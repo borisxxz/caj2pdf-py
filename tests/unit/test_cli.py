@@ -23,6 +23,7 @@ from caj2pdf_py.cli import (
     EXIT_FAILURE,
     EXIT_SUCCESS,
     EXIT_USAGE,
+    ConvertCommand,
     GuiCommand,
     Help,
     InspectCommand,
@@ -119,10 +120,13 @@ def test_parse_accepts_the_documented_forms() -> None:
         ),
         (
             ["-q", "inspect", "a"],
-            "only the inspect, gui and web commands are available in this build",
+            "only the convert, inspect, gui and web commands are available in this build",
         ),
-        (["a.caj"], "only the inspect, gui and web commands are available in this build"),
-        ([], "only the inspect, gui and web commands are available in this build"),
+        (
+            ["a.caj"],
+            "only the convert, inspect, gui and web commands are available in this build",
+        ),
+        ([], "only the convert, inspect, gui and web commands are available in this build"),
         (["web", "--port", "abc"], "invalid port 'abc'"),
         (["web", "--port", "70000"], "port '70000' out of range 1..65535"),
         (["web", "--host"], "a value is required for '--host' but none was supplied"),
@@ -171,14 +175,15 @@ def test_help_and_version_exit_zero(capsys) -> None:
 
 
 def test_the_help_text_states_what_this_build_does(capsys) -> None:
-    """The top-level help claims no conversion and no outline this build does
-    not read: it converts nothing yet and reads only the HN-A outline."""
+    """The top-level help states the Stage 3 scope: image-based HN and C8 documents
+    convert, and only the HN-A outline is read."""
     assert main(["--help"]) == EXIT_SUCCESS
     # The help wraps its lines; compare it with the line breaks removed.
     out = " ".join(capsys.readouterr().out.split())
-    assert "does not convert any format to PDF yet" in out
+    assert "converts image-based HN and C8 documents to PDF" in out
     assert "reads the metadata of HN and C8 documents and the outline of HN-A documents" in out
     assert "outlines of HN and C8" not in out
+    assert "caj2pdf convert INPUT -o OUTPUT" in out
 
 
 def test_inspect_prints_text_and_json(tmp_path: Path, capsys, monkeypatch) -> None:
@@ -188,17 +193,17 @@ def test_inspect_prints_text_and_json(tmp_path: Path, capsys, monkeypatch) -> No
     captured = capsys.readouterr()
     assert captured.err == ""
     assert captured.out == (
-        "Format: HN\nVariant: HN-A\nConversion: not supported\nPages: 1\nOutline: yes\n"
+        "Format: HN\nVariant: HN-A\nConversion: experimental\nPages: 1\nOutline: yes\n"
         "Bookmarks: 2\n  - Root (page 1)\n    - Leaf (page 1)\n"
     )
     assert main(["inspect", "--json", "--bookmarks", str(path)]) == EXIT_SUCCESS
     captured = capsys.readouterr()
     assert captured.err == ""
     assert captured.out == (
-        '{"schema_version":1,"format":"HN","variant":"HN-A","conversion_supported":false,'
+        '{"schema_version":1,"format":"HN","variant":"HN-A","conversion_supported":true,'
         '"page_count":1,"has_outline":true,"bookmark_count":2,"bookmarks":['
         '{"title":"Root","page":1,"children":[{"title":"Leaf","page":1,"children":[]}]}],'
-        '"outline_warnings":0,"unsupported_reason":"not-implemented"}\n'
+        '"outline_warnings":0}\n'
     )
     # Without --bookmarks the outline is counted but not listed.
     assert main(["inspect", str(path)]) == EXIT_SUCCESS
@@ -207,7 +212,7 @@ def test_inspect_prints_text_and_json(tmp_path: Path, capsys, monkeypatch) -> No
     assert "- Root" not in captured.out
     assert main(["inspect", "--json", str(path)]) == EXIT_SUCCESS
     assert (
-        '"bookmark_count":2,"outline_warnings":0,"unsupported_reason":"not-implemented"}'
+        '"bookmark_count":2,"outline_warnings":0}'
         in capsys.readouterr().out
     )
 
@@ -242,14 +247,14 @@ def test_inspect_reports_every_recognized_format(tmp_path: Path, capsys) -> None
         (
             "doc.c8",
             '{"schema_version":1,"format":"C8","variant":"C8",'
-            f'{common}false,"page_count":1,"has_outline":null,"bookmark_count":null,'
-            '"bookmarks":null,"outline_warnings":null,"unsupported_reason":"not-implemented"}',
+            f'{common}true,"page_count":1,"has_outline":null,"bookmark_count":null,'
+            '"bookmarks":null,"outline_warnings":null}',
         ),
         (
             "doc.hn",
             '{"schema_version":1,"format":"HN","variant":"HN-B",'
-            f'{common}false,"page_count":2,"has_outline":null,"bookmark_count":null,'
-            '"bookmarks":null,"outline_warnings":null,"unsupported_reason":"not-implemented"}',
+            f'{common}true,"page_count":2,"has_outline":null,"bookmark_count":null,'
+            '"bookmarks":null,"outline_warnings":null}',
         ),
         (
             "doc.teb",
@@ -265,7 +270,7 @@ def test_inspect_reports_every_recognized_format(tmp_path: Path, capsys) -> None
     assert main(["inspect", str(tmp_path / "doc.hn")]) == EXIT_SUCCESS
     captured = capsys.readouterr()
     assert captured.out == (
-        "Format: HN\nVariant: HN-B\nConversion: not supported\nPages: 2\nOutline: unknown\n"
+        "Format: HN\nVariant: HN-B\nConversion: experimental\nPages: 2\nOutline: unknown\n"
     )
     assert main(["inspect", str(tmp_path / "doc.caa")]) == EXIT_SUCCESS
     assert "target descriptor; obtain the referenced document" in capsys.readouterr().out
@@ -326,9 +331,8 @@ def test_inspect_reads_standard_input(capsys, monkeypatch) -> None:
     captured = capsys.readouterr()
     assert captured.err == ""
     assert captured.out == (
-        '{"schema_version":1,"format":"HN","variant":"HN-B","conversion_supported":false,'
-        '"page_count":1,"has_outline":null,"bookmark_count":null,"outline_warnings":null,'
-        '"unsupported_reason":"not-implemented"}\n'
+        '{"schema_version":1,"format":"HN","variant":"HN-B","conversion_supported":true,'
+        '"page_count":1,"has_outline":null,"bookmark_count":null,"outline_warnings":null}\n'
     )
     monkeypatch.setattr(sys, "stdin", type("Stdin", (), {"buffer": io.BytesIO(b"\x00")})())
     assert main(["inspect", "-"]) == EXIT_FAILURE
@@ -409,8 +413,7 @@ def test_outline_defects_are_warnings_on_stderr(tmp_path: Path, capsys) -> None:
     assert captured.err == warnings
     assert captured.out.endswith(
         '"has_outline":true,"bookmark_count":2,"bookmarks":[{"title":"Root","page":1,'
-        '"children":[{"title":"Leaf","page":1,"children":[]}]}],"outline_warnings":2,'
-        '"unsupported_reason":"not-implemented"}\n'
+        '"children":[{"title":"Leaf","page":1,"children":[]}]}],"outline_warnings":2}\n'
     )
     assert main(["inspect", str(path)]) == EXIT_SUCCESS
     captured = capsys.readouterr()
@@ -420,7 +423,7 @@ def test_outline_defects_are_warnings_on_stderr(tmp_path: Path, capsys) -> None:
     assert main(["inspect", "--json", str(clean)]) == EXIT_SUCCESS
     captured = capsys.readouterr()
     assert captured.err == "" and captured.out.endswith(
-        '"bookmark_count":2,"outline_warnings":0,"unsupported_reason":"not-implemented"}\n'
+        '"bookmark_count":2,"outline_warnings":0}\n'
     )
 
 
@@ -478,7 +481,7 @@ class Failing:
 def test_a_failed_standard_output_is_reported(tmp_path: Path) -> None:
     path = write(tmp_path, "input.hn", image_hn_with_bookmarks(1))
     report = (
-        "Format: HN\nVariant: HN-A\nConversion: not supported\nPages: 1\nOutline: yes\n"
+        "Format: HN\nVariant: HN-A\nConversion: experimental\nPages: 1\nOutline: yes\n"
         "Bookmarks: 1\n"
     )
     for remaining in range(len(report.encode())):
@@ -586,10 +589,10 @@ def test_the_module_entry_point_writes_utf8_bytes(tmp_path: Path) -> None:
     assert (
         completed.stdout
         == (
-            '{"schema_version":1,"format":"HN","variant":"HN-A","conversion_supported":false,'
+            '{"schema_version":1,"format":"HN","variant":"HN-A","conversion_supported":true,'
             '"page_count":1,"has_outline":true,"bookmark_count":1,'
             '"bookmarks":[{"title":"中文","page":1,"children":[]}],'
-            '"outline_warnings":0,"unsupported_reason":"not-implemented"}\n'
+            '"outline_warnings":0}\n'
         ).encode()
     )
     completed = subprocess.run(
@@ -645,3 +648,99 @@ def test_parse_gui_and_web_subcommands(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(sys, "stderr", None)
     assert main(["--version"]) == EXIT_SUCCESS
+
+
+def test_parse_convert_subcommand_and_errors() -> None:
+    assert parse(["convert", "in.caj", "-o", "out.pdf"]) == ConvertCommand(
+        input="in.caj", output="out.pdf", bookmarks=True, force=False
+    )
+    assert parse(
+        ["convert", "--output=out.pdf", "--no-bookmarks", "-f", "--", "-in.caj"]
+    ) == ConvertCommand(input="-in.caj", output="out.pdf", bookmarks=False, force=True)
+    assert parse(["convert", "-", "-o", "out.pdf", "--force"]) == ConvertCommand(
+        input="-", output="out.pdf", bookmarks=True, force=True
+    )
+    assert isinstance(parse(["convert", "--help"]), Help)
+    assert isinstance(parse(["convert", "--version"]), Version)
+
+    for bad_args, expected_msg in [
+        (["convert"], "missing INPUT"),
+        (["convert", "in.caj"], "missing --output FILE"),
+        (["convert", "", "-o", "out.pdf"], "empty path argument"),
+        (["convert", "in.caj", "-o", ""], "empty path argument"),
+        (["convert", "in.caj", "-o"], "a value is required for '-o' but none was supplied"),
+        (["convert", "in.caj", "extra", "-o", "out.pdf"], "unexpected argument 'extra'"),
+        (["convert", "in.caj", "-o", "out.pdf", "--bogus"], "unrecognized option '--bogus'"),
+        (
+            ["convert", "in.caj", "-o", "out.pdf", "--no-bookmarks=1"],
+            "unexpected value '1' for '--no-bookmarks' found; no more were expected",
+        ),
+    ]:
+        with pytest.raises(UsageError) as caught:
+            parse(bad_args)
+        assert caught.value.message == expected_msg
+
+
+def test_convert_command_end_to_end_and_overwrite_guards(
+    tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import pypdf
+    from test_hnc8_placement_compose import (
+        _build_hna_container,
+        _build_hnb_container,
+        _minimal_jpeg,
+        _raw_tagged_text,
+    )
+
+    page_text = _raw_tagged_text([(0, 0, 742, 742)])
+    hna_bytes = _build_hna_container(
+        [(page_text, [(2, _minimal_jpeg(8, 8))])],
+        header_size=(742, 742),
+        bookmarks=[("Chapter 1", 1, 1), ("Section 1.1", 1, 2)],
+    )
+    src = write(tmp_path, "sample.hn", hna_bytes)
+    out = tmp_path / "result.pdf"
+
+    # Normal conversion preserves bookmarks and leaves no temp files.
+    assert main(["convert", str(src), "-o", str(out)]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""
+    assert out.is_file()
+    reader = pypdf.PdfReader(str(out))
+    assert len(reader.pages) == 1
+    assert len(reader.outline) == 2  # [Chapter 1, [Section 1.1]]
+    assert list(tmp_path.glob("*.tmp")) == []
+
+    # Default refuses to overwrite an existing file.
+    original_bytes = out.read_bytes()
+    assert main(["convert", str(src), "-o", str(out)]) == EXIT_FAILURE
+    assert "already exists" in capsys.readouterr().err
+    assert out.read_bytes() == original_bytes
+    assert list(tmp_path.glob("*.tmp")) == []
+
+    # `--force --no-bookmarks` replaces the file and drops the outline.
+    assert main(["convert", str(src), "-o", str(out), "--force", "--no-bookmarks"]) == EXIT_SUCCESS
+    assert capsys.readouterr().err == ""
+    reader_no_bm = pypdf.PdfReader(str(out))
+    assert len(reader_no_bm.pages) == 1
+    assert reader_no_bm.outline == []
+    assert list(tmp_path.glob("*.tmp")) == []
+
+    # Same-file overwrite is refused even with `--force`.
+    assert main(["convert", str(src), "-o", str(src), "--force"]) == EXIT_FAILURE
+    assert "same file" in capsys.readouterr().err
+    assert src.read_bytes() == hna_bytes
+
+    # Standard input (`-`) works cleanly.
+    stdin_out = tmp_path / "from_stdin.pdf"
+    monkeypatch.setattr(sys, "stdin", type("Stdin", (), {"buffer": io.BytesIO(hna_bytes)})())
+    assert main(["convert", "-", "-o", str(stdin_out)]) == EXIT_SUCCESS
+    assert len(pypdf.PdfReader(str(stdin_out)).pages) == 1
+
+    # Unsupported native-text HN-B fails cleanly without creating output or temp files.
+    hnb = write(tmp_path, "native.hn", _build_hnb_container([[]]))
+    bad_out = tmp_path / "should_not_exist.pdf"
+    assert main(["convert", str(hnb), "-o", str(bad_out)]) == EXIT_FAILURE
+    assert "cannot convert" in capsys.readouterr().err
+    assert not bad_out.exists()
+    assert list(tmp_path.glob("*.tmp")) == []
