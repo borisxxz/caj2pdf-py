@@ -1,0 +1,54 @@
+[project]
+name = "caj2pdf-py"
+version = "0.1.0"
+description = "Convert CNKI CAJ-family documents (CAJ, HN, KDH, C8, PDF) to PDF, with batch processing and a UI"
+readme = "README.md"
+license = "MIT"
+authors = [
+    { name = "Boris007", email = "450118331@qq.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "cryptography>=51.0.0",
+    "fonttools>=4.69.1",
+    "nicegui>=4.1.0",
+    "numba>=0.68.1",
+    "numpy>=2.4.6",
+    "pywebview>=6.2.1",
+]
+
+[build-system]
+requires = ["uv_build>=0.8.22,<0.9.0"]
+build-backend = "uv_build"
+
+[[tool.uv.index]]
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.170.28",
+    "mypy>=2.4.1",
+    "pypdf>=7.2.0",
+    "pypdfium2>=5.15.2",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not full'"
+markers = ["full: checks every image of the oracle catalogue (slow)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src/caj2pdf_py"]
+exclude = "src/caj2pdf_py/core/_jbig1_kernel.py"

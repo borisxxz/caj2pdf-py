@@ -1,0 +1,601 @@
+"""The command line: argument rules, exit statuses, reports and diagnostics.
+
+Ported from the inspect parts of the argument-parsing and process tests of
+caj2pdf-rust `crates/caj2pdf-cli/src/tests.rs:136-294` and
+`crates/caj2pdf-cli/tests/cli.rs:349-356, 640-712, 1017-1075, 1162-1214`
+(MIT licence).  The synthetic HN-A, HN-B, C8, KDH, PDF, TEB and CAA inputs are
+built here from the layouts of those tests.  The commands run in process with
+captured streams; one test runs `python -m caj2pdf_py` as a process to check
+the entry point and the UTF-8 bytes it writes.
+"""
+
+from __future__ import annotations
+
+import io
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from test_inspect import application_info, hn_b, image_c8, image_hn_with_bookmarks, put_u32
+
+from caj2pdf_py.cli import (
+    EXIT_FAILURE,
+    EXIT_SUCCESS,
+    EXIT_USAGE,
+    Help,
+    InspectCommand,
+    UsageError,
+    Version,
+    main,
+    parse,
+    run,
+)
+from caj2pdf_py.core.detect import InputFormat
+from caj2pdf_py.core.hnc8 import Variant
+from caj2pdf_py.core.inspect import KDH_HEADER_SIGNATURE, inspect
+from caj2pdf_py.core.iosrc import CancelAfter
+from caj2pdf_py.core.limits import Limits
+
+CAA_DESCRIPTOR = b"[TARGET]\nA1=1\nA2=ABC+/=\nB1=0\nB2=\nC1=0\nC2=\nD1=2\nD2=X\nDOCTYPE=NH\n"
+"""A CAA target descriptor in the observed profile."""
+
+
+def write(tmp_path: Path, name: str, data: bytes) -> Path:
+    path = tmp_path / name
+    path.write_bytes(data)
+    return path
+
+
+def kdh(data: bytes) -> bytes:
+    """A KDH wrapper around XOR-obfuscated `data` (cli.rs:198-206)."""
+    bytes_ = bytearray(254)
+    bytes_[:32] = KDH_HEADER_SIGNATURE
+    bytes_[0x28:0x2C] = bytes([0, 0, 2, 0])
+    key = b"FZHMEI"
+    for index, byte in enumerate(data):
+        bytes_.append(byte ^ key[index % 6])
+    return bytes(bytes_)
+
+
+def test_parse_accepts_the_documented_forms() -> None:
+    assert parse(["inspect", "a.caj"]) == InspectCommand("a.caj")
+    assert parse(["inspect", "--json", "a.caj", "--pages"]) == InspectCommand(
+        "a.caj", json=True, pages=True
+    )
+    assert parse(["inspect", "--bookmarks", "a.caj", "--bookmarks"]) == InspectCommand(
+        "a.caj", bookmarks=True
+    )
+    assert parse(["inspect", "-"]) == InspectCommand("-")
+    assert parse(["inspect", "--", "-x"]) == InspectCommand("-x")
+    assert isinstance(parse(["inspect", "--help"]), Help)
+    assert isinstance(parse(["inspect", "--version"]), Version)
+    assert isinstance(parse(["--help"]), Help)
+    assert isinstance(parse(["--version"]), Version)
+    # clap reacts to a short flag before it looks at attached text, so `-h=x`
+    # prints the help and `-V=x` the version like the bare flags.
+    assert isinstance(parse(["inspect", "-h=x"]), Help)
+    assert isinstance(parse(["inspect", "-V=x"]), Version)
+    assert isinstance(parse(["-h=x"]), Help)
+    assert isinstance(parse(["-V=x"]), Version)
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["inspect"], "missing INPUT"),
+        (["inspect", "a", "-o", "x"], "unrecognized option '-o'"),
+        # clap names an unknown option without the value attached with `=`.
+        (["inspect", "a", "--output=x"], "unrecognized option '--output'"),
+        (["inspect", "a", "-f=x"], "unrecognized option '-f'"),
+        (["inspect", "a", "b"], "unexpected argument 'b'"),
+        (["inspect", "a", "--force"], "unrecognized option '--force'"),
+        (["inspect", ""], "empty path argument"),
+        (
+            ["inspect", "--json=x", "a"],
+            "unexpected value 'x' for '--json' found; no more were expected",
+        ),
+        (
+            ["inspect", "--help=x", "a"],
+            "unexpected value 'x' for '--help' found; no more were expected",
+        ),
+        (
+            ["inspect", "a", "--version=x"],
+            "unexpected value 'x' for '--version' found; no more were expected",
+        ),
+        (
+            ["inspect", "a", "--help="],
+            "unexpected value '' for '--help' found; no more were expected",
+        ),
+        (
+            ["--help=x"],
+            "unexpected value 'x' for '--help' found; no more were expected",
+        ),
+        (
+            ["--version=x"],
+            "unexpected value 'x' for '--version' found; no more were expected",
+        ),
+        (["-q", "inspect", "a"], "only the inspect command is available in this build"),
+        (["a.caj"], "only the inspect command is available in this build"),
+        ([], "only the inspect command is available in this build"),
+    ],
+)
+def test_parse_reports_usage_errors_like_the_reference(args: list[str], message: str) -> None:
+    with pytest.raises(UsageError) as caught:
+        parse(args)
+    assert caught.value.message == message
+
+
+def test_usage_errors_exit_two_with_the_hint(capsys) -> None:
+    assert main(["inspect"]) == EXIT_USAGE
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "caj2pdf: error: missing INPUT\nTry 'caj2pdf --help' for more information.\n"
+    )
+    assert main(["inspect", "a", "b"]) == EXIT_USAGE
+    assert "unexpected argument 'b'" in capsys.readouterr().err
+    # A long help or version flag with a value is a usage error, as clap reports.
+    assert main(["inspect", "--help=x"]) == EXIT_USAGE
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "caj2pdf: error: unexpected value 'x' for '--help' found; no more were expected\n"
+        "Try 'caj2pdf --help' for more information.\n"
+    )
+    assert main(["--version=x"]) == EXIT_USAGE
+    assert "unexpected value 'x' for '--version'" in capsys.readouterr().err
+
+
+def test_help_and_version_exit_zero(capsys) -> None:
+    assert main(["inspect", "--help"]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "caj2pdf inspect INPUT [--json] [--bookmarks] [--pages]" in captured.out
+    assert "Print document metadata" in captured.out
+    assert main(["--version"]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.out.startswith("caj2pdf-py ") and captured.out.endswith("\n")
+    assert main(["--help"]) == EXIT_SUCCESS
+    assert "inspect" in capsys.readouterr().out
+
+
+def test_the_help_text_states_what_this_build_does(capsys) -> None:
+    """The top-level help claims no conversion and no outline this build does
+    not read: it converts nothing yet and reads only the HN-A outline."""
+    assert main(["--help"]) == EXIT_SUCCESS
+    # The help wraps its lines; compare it with the line breaks removed.
+    out = " ".join(capsys.readouterr().out.split())
+    assert "does not convert any format to PDF yet" in out
+    assert "reads the metadata of HN and C8 documents and the outline of HN-A documents" in out
+    assert "outlines of HN and C8" not in out
+
+
+def test_inspect_prints_text_and_json(tmp_path: Path, capsys, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = write(tmp_path, "input.hn", image_hn_with_bookmarks(2))
+    assert main(["inspect", "input.hn", "--bookmarks"]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out == (
+        "Format: HN\nVariant: HN-A\nConversion: not supported\nPages: 1\nOutline: yes\n"
+        "Bookmarks: 2\n  - Root (page 1)\n    - Leaf (page 1)\n"
+    )
+    assert main(["inspect", "--json", "--bookmarks", str(path)]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out == (
+        '{"schema_version":1,"format":"HN","variant":"HN-A","conversion_supported":false,'
+        '"page_count":1,"has_outline":true,"bookmark_count":2,"bookmarks":['
+        '{"title":"Root","page":1,"children":[{"title":"Leaf","page":1,"children":[]}]}],'
+        '"outline_warnings":0,"unsupported_reason":"not-implemented"}\n'
+    )
+    # Without --bookmarks the outline is counted but not listed.
+    assert main(["inspect", str(path)]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.out.endswith("Bookmarks: 2\n")
+    assert "- Root" not in captured.out
+    assert main(["inspect", "--json", str(path)]) == EXIT_SUCCESS
+    assert (
+        '"bookmark_count":2,"outline_warnings":0,"unsupported_reason":"not-implemented"}'
+        in capsys.readouterr().out
+    )
+
+
+def test_inspect_reports_every_recognized_format(tmp_path: Path, capsys) -> None:
+    write(tmp_path, "doc.pdf", b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n")
+    write(tmp_path, "doc.kdh", kdh(b"not a pdf"))
+    write(tmp_path, "doc.c8", image_c8())
+    write(tmp_path, "doc.hn", hn_b(2))
+    write(tmp_path, "doc.teb", b"TEB" + bytes(64))
+    write(tmp_path, "doc.caa", CAA_DESCRIPTOR)
+    common = '"conversion_supported":'
+    for name, expected in [
+        (
+            "doc.caa",
+            '{"schema_version":1,"format":"CAA","variant":null,'
+            f'{common}false,"page_count":null,"has_outline":null,"bookmark_count":null,'
+            '"bookmarks":null,"outline_warnings":null,"unsupported_reason":"target-descriptor"}',
+        ),
+        (
+            "doc.pdf",
+            '{"schema_version":1,"format":"PDF","variant":null,'
+            f'{common}false,"page_count":null,"has_outline":null,"bookmark_count":null,'
+            '"bookmarks":null,"outline_warnings":null,"unsupported_reason":"not-implemented"}',
+        ),
+        (
+            "doc.kdh",
+            '{"schema_version":1,"format":"KDH","variant":null,'
+            f'{common}false,"page_count":null,"has_outline":null,"bookmark_count":null,'
+            '"bookmarks":null,"outline_warnings":null,"unsupported_reason":"not-implemented"}',
+        ),
+        (
+            "doc.c8",
+            '{"schema_version":1,"format":"C8","variant":"C8",'
+            f'{common}false,"page_count":1,"has_outline":null,"bookmark_count":null,'
+            '"bookmarks":null,"outline_warnings":null,"unsupported_reason":"not-implemented"}',
+        ),
+        (
+            "doc.hn",
+            '{"schema_version":1,"format":"HN","variant":"HN-B",'
+            f'{common}false,"page_count":2,"has_outline":null,"bookmark_count":null,'
+            '"bookmarks":null,"outline_warnings":null,"unsupported_reason":"not-implemented"}',
+        ),
+        (
+            "doc.teb",
+            '{"schema_version":1,"format":"TEB","variant":null,'
+            f'{common}false,"page_count":null,"has_outline":null,"bookmark_count":null,'
+            '"bookmarks":null,"outline_warnings":null,"unsupported_reason":"not-implemented"}',
+        ),
+    ]:
+        assert main(["inspect", "--json", "--bookmarks", str(tmp_path / name)]) == EXIT_SUCCESS
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        assert captured.out == expected + "\n", name
+    assert main(["inspect", str(tmp_path / "doc.hn")]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.out == (
+        "Format: HN\nVariant: HN-B\nConversion: not supported\nPages: 2\nOutline: unknown\n"
+    )
+    assert main(["inspect", str(tmp_path / "doc.caa")]) == EXIT_SUCCESS
+    assert "target descriptor; obtain the referenced document" in capsys.readouterr().out
+
+
+def test_inspect_failures_exit_one(tmp_path: Path, capsys, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    write(tmp_path, "empty", b"")
+    write(tmp_path, "bad.hn", b"HN")
+    write(tmp_path, "unknown", b"\x00\x01\x02\x03")
+    (tmp_path / "dir").mkdir()
+    for name, message in [
+        ("empty", "cannot inspect 'empty': input is empty"),
+        ("bad.hn", "truncated HN/C8 at byte 0: signature: expected 4 bytes, available 2"),
+        ("unknown", "unrecognized input format"),
+        ("missing", "cannot read 'missing': "),
+        ("dir", "'dir' is a directory"),
+    ]:
+        assert main(["inspect", name]) == EXIT_FAILURE, name
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err.startswith("caj2pdf: error: "), name
+        assert message in captured.err, name
+        assert captured.err.count("\n") == 1
+    assert main(["inspect", "missing"]) == EXIT_FAILURE
+    assert "No such file or directory" in capsys.readouterr().err
+
+
+def test_an_unrecognized_input_is_refused_after_detection(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = write(tmp_path, "late.pdf", b" " * 1020 + b"%PDF-1.4\n")
+    del path
+    assert main(["inspect", "late.pdf"]) == EXIT_FAILURE
+    captured = capsys.readouterr()
+    assert captured.err == "caj2pdf: error: cannot inspect 'late.pdf': unrecognized input format\n"
+    # A cancelled operation fails before the family is known.
+    stdout, stderr = io.BytesIO(), io.BytesIO()
+    assert run(InspectCommand("late.pdf"), io.BytesIO(), stdout, stderr, CancelAfter(0)) == 1
+    assert stdout.getvalue() == b""
+    assert stderr.getvalue() == b"caj2pdf: error: cannot inspect 'late.pdf': operation cancelled\n"
+
+
+def test_a_cancelled_operation_fails_with_status_one(tmp_path: Path) -> None:
+    path = write(tmp_path, "input.hn", image_hn_with_bookmarks(1))
+    stdout, stderr = io.BytesIO(), io.BytesIO()
+    code = run(InspectCommand(str(path)), io.BytesIO(), stdout, stderr, CancelAfter(0))
+    assert code == EXIT_FAILURE and stdout.getvalue() == b""
+    assert stderr.getvalue() == (
+        f"caj2pdf: error: cannot inspect '{path}': operation cancelled\n".encode()
+    )
+
+
+def test_inspect_reads_standard_input(capsys, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "stdin", type("Stdin", (), {"buffer": io.BytesIO(hn_b(1))})())
+    assert main(["inspect", "--json", "-"]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out == (
+        '{"schema_version":1,"format":"HN","variant":"HN-B","conversion_supported":false,'
+        '"page_count":1,"has_outline":null,"bookmark_count":null,"outline_warnings":null,'
+        '"unsupported_reason":"not-implemented"}\n'
+    )
+    monkeypatch.setattr(sys, "stdin", type("Stdin", (), {"buffer": io.BytesIO(b"\x00")})())
+    assert main(["inspect", "-"]) == EXIT_FAILURE
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "caj2pdf: error: cannot inspect standard input: unrecognized input format\n"
+    )
+
+
+def test_standard_input_beyond_the_limit_is_refused(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "stdin", type("Stdin", (), {"buffer": io.BytesIO(b"x" * 20)})())
+    real_limits = Limits
+
+    def small_limits() -> Limits:
+        return real_limits(max_input_bytes=10)
+
+    monkeypatch.setattr("caj2pdf_py.cli.Limits", small_limits)
+    stdout, stderr = io.BytesIO(), io.BytesIO()
+    code = run(InspectCommand("-"), sys.stdin.buffer, stdout, stderr, CancelAfter(99))
+    assert code == EXIT_FAILURE and stdout.getvalue() == b""
+    assert stderr.getvalue() == (
+        b"caj2pdf: error: standard input exceeds the 10-byte input limit\n"
+    )
+    # A file larger than the input limit is refused by the container reader.
+    monkeypatch.setattr(sys, "stdin", type("Stdin", (), {"buffer": io.BytesIO(b"")})())
+    stdout, stderr = io.BytesIO(), io.BytesIO()
+    path = Path(__file__)
+    code = run(InspectCommand(str(path)), sys.stdin.buffer, stdout, stderr, CancelAfter(99))
+    assert code == EXIT_FAILURE
+    assert b"input bytes limit exceeded" in stderr.getvalue()
+
+
+def test_pages_reports_the_structure(tmp_path: Path, capsys) -> None:
+    path = write(tmp_path, "input.hn", image_hn_with_bookmarks(1))
+    assert main(["inspect", "--pages", str(path)]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.endswith(
+        f"Page index: {0x15C + 308}+20 (20-byte rows)\nNative mode: unknown\n"
+        "Native origin: unknown\nPage size: 100 200\nApplication info: none\n"
+        f"Page 1: text {0x15C + 308 + 20}+32, images [type 0 at {0x15C + 308 + 64}+49], "
+        "framing raw (2 records)\n"
+    )
+    assert main(["inspect", "--pages", "--json", str(path)]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.out.endswith(
+        f'"structure":{{"page_index_offset":{0x15C + 308},"page_index_length":20,'
+        '"page_row_bytes":20,"native_mode":null,"native_origin":null,'
+        '"page_size":[100,200],"application_info":null},"pages":['
+        f'{{"page":1,"text_offset":{0x15C + 308 + 20},"text_length":32,"image_count":1,'
+        f'"images":[{{"type":0,"offset":{0x15C + 308 + 64},"length":49}}],'
+        '"text_framing":"raw","text_records":2,"text_decoded_length":null,'
+        '"text_error":null,"error":null}]}\n'
+    )
+    teb = write(tmp_path, "doc.teb", b"TEB" + bytes(64))
+    assert main(["inspect", "--pages", str(teb)]) == EXIT_SUCCESS
+    assert capsys.readouterr().out.endswith("Page structure: not available for TEB input\n")
+    assert main(["inspect", "--pages", "--json", str(teb)]) == EXIT_SUCCESS
+    assert capsys.readouterr().out.endswith(
+        ',"unsupported_reason":"not-implemented","structure":null,"pages":null}\n'
+    )
+
+
+def test_outline_defects_are_warnings_on_stderr(tmp_path: Path, capsys) -> None:
+    # Root, Leaf (level 4: skips a parent), Leaf (page 9 of 1: skipped).
+    defective = bytearray(image_hn_with_bookmarks(3))
+    put_u32(defective, 0x15C + 308 + 304, 4)
+    defective[0x15C + 616 + 280] = ord("9")
+    path = write(tmp_path, "bad.hn", bytes(defective))
+    warnings = (
+        "caj2pdf: warning: re-parented HN-A bookmark at byte 960: level skips a parent\n"
+        "caj2pdf: warning: skipped HN-A bookmark at byte 1244: "
+        "destination is outside source pages\n"
+    )
+    assert main(["inspect", "--json", "--bookmarks", str(path)]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.err == warnings
+    assert captured.out.endswith(
+        '"has_outline":true,"bookmark_count":2,"bookmarks":[{"title":"Root","page":1,'
+        '"children":[{"title":"Leaf","page":1,"children":[]}]}],"outline_warnings":2,'
+        '"unsupported_reason":"not-implemented"}\n'
+    )
+    assert main(["inspect", str(path)]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.err == warnings
+    assert captured.out.endswith("Bookmarks: 2\nOutline warnings: 2\n")
+    clean = write(tmp_path, "clean.hn", image_hn_with_bookmarks(2))
+    assert main(["inspect", "--json", str(clean)]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.err == "" and captured.out.endswith(
+        '"bookmark_count":2,"outline_warnings":0,"unsupported_reason":"not-implemented"}\n'
+    )
+
+
+def test_c8_application_info_is_reported_or_warned_about(tmp_path: Path, capsys) -> None:
+    start = len(image_c8())
+    xml = (
+        b"<Package><Note-Package><NoteItems><Item/></NoteItems></Note-Package>"
+        b"<FileProperty-Package><DOI>INVENTED:1</DOI><DURL>http://example.invalid/x</DURL>"
+        b"</FileProperty-Package></Package>"
+    )
+    write(tmp_path, "plain.c8", image_c8())
+    write(tmp_path, "info.c8", image_c8(application_info(start, xml, len(xml))))
+    write(tmp_path, "broken.c8", image_c8(application_info(start, xml, len(xml) + 1)))
+    assert main(["inspect", "--json", str(tmp_path / "info.c8")]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.endswith(
+        ',"application_info":{"doi":"INVENTED:1","url":"http://example.invalid/x",'
+        '"note_count":1}}\n'
+    )
+    assert main(["inspect", str(tmp_path / "info.c8")]) == EXIT_SUCCESS
+    assert capsys.readouterr().out.endswith(
+        "DOI: INVENTED:1\nURL: http://example.invalid/x\nNotes: 1\n"
+    )
+    warning = (
+        f"caj2pdf: warning: ignored C8 application-info package at byte "
+        f"{start + 8 + len(xml) + 11}: application-info zlib stream: "
+        "stream ends before the declared lengths\n"
+    )
+    assert main(["inspect", "--json", str(tmp_path / "broken.c8")]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.err == warning
+    assert "application_info" not in captured.out
+    assert main(["inspect", "--json", str(tmp_path / "plain.c8")]) == EXIT_SUCCESS
+    captured = capsys.readouterr()
+    assert captured.err == "" and "application_info" not in captured.out
+
+
+class Failing:
+    """A standard output that accepts `remaining` bytes, then fails."""
+
+    def __init__(self, remaining: int) -> None:
+        self.remaining = remaining
+        self.accepted = bytearray()
+
+    def write(self, data: bytes, /) -> int:
+        if self.remaining == 0:
+            raise OSError(32, "Broken pipe")
+        accepted = min(len(data), self.remaining)
+        self.remaining -= accepted
+        self.accepted += data[:accepted]
+        return accepted
+
+
+def test_a_failed_standard_output_is_reported(tmp_path: Path) -> None:
+    path = write(tmp_path, "input.hn", image_hn_with_bookmarks(1))
+    report = (
+        "Format: HN\nVariant: HN-A\nConversion: not supported\nPages: 1\nOutline: yes\n"
+        "Bookmarks: 1\n"
+    )
+    for remaining in range(len(report.encode())):
+        stdout, stderr = Failing(remaining), io.BytesIO()
+        code = run(InspectCommand(str(path)), io.BytesIO(), stdout, stderr, CancelAfter(99))
+        assert code == EXIT_FAILURE, remaining
+        assert stderr.getvalue() == (
+            b"caj2pdf: error: cannot write standard output: Broken pipe (os error 32)\n"
+        ), remaining
+
+    stdout, stderr = Failing(10_000), io.BytesIO()
+    assert run(InspectCommand(str(path)), io.BytesIO(), stdout, stderr, CancelAfter(99)) == 0
+
+
+def test_a_failed_page_report_write_is_a_standard_output_failure(tmp_path: Path) -> None:
+    """A standard output that fails inside the per-page report is reported as
+    `cannot write standard output`, not as the inspection error that carries the
+    failure (document.rs:217-219): the kept write error comes first."""
+    path = write(tmp_path, "input.hn", image_hn_with_bookmarks(1))
+    for json in (False, True):
+        whole = io.BytesIO()
+        assert (
+            run(
+                InspectCommand(str(path), pages=True, json=json),
+                io.BytesIO(),
+                whole,
+                io.BytesIO(),
+                CancelAfter(99),
+            )
+            == EXIT_SUCCESS
+        )
+        report = whole.getvalue()
+        # The per-page report follows the document report; both are cut short.
+        pages_start = report.index(b'"pages":[' if json else b"Page 1:")
+        assert 0 < pages_start < len(report)
+        for remaining in range(len(report)):
+            stdout, stderr = Failing(remaining), io.BytesIO()
+            code = run(
+                InspectCommand(str(path), pages=True, json=json),
+                io.BytesIO(),
+                stdout,
+                stderr,
+                CancelAfter(99),
+            )
+            assert code == EXIT_FAILURE, (json, remaining)
+            assert stderr.getvalue() == (
+                b"caj2pdf: error: cannot write standard output: Broken pipe (os error 32)\n"
+            ), (json, remaining)
+            assert stdout.accepted == report[:remaining], (json, remaining)
+
+
+@pytest.mark.parametrize("json", [False, True])
+def test_an_input_that_shrinks_during_the_page_report_is_an_inspection_error(
+    tmp_path: Path, monkeypatch, json: bool
+) -> None:
+    """The per-page report takes the input's size anew, as `write_pages` builds a new
+    source (cli/tests.rs:1243-1271).  A two-page HN-B file truncated to one page
+    row after the document report is refused by the container reader with exit
+    status 1; against the stale size, page 2 would be reported and the status 0."""
+    path = write(tmp_path, "two.hn", hn_b(2))
+
+    def shrinking(source, limits, cancellation, options=None):
+        """Inspect, then truncate the file to one page row before the page report."""
+        info = inspect(source, limits, cancellation, options)
+        with open(path, "r+b") as handle:
+            handle.truncate(0xD8 + 20)
+        return info
+
+    monkeypatch.setattr("caj2pdf_py.cli.inspect", shrinking)
+    stdout, stderr = io.BytesIO(), io.BytesIO()
+    code = run(
+        InspectCommand(str(path), pages=True, json=json),
+        io.BytesIO(),
+        stdout,
+        stderr,
+        CancelAfter(99),
+    )
+    assert code == EXIT_FAILURE
+    assert stderr.getvalue() == (
+        f"caj2pdf: error: cannot inspect '{path}': truncated HN/C8 HN-B at byte 216: "
+        "page index: expected 40 bytes, available 20\n"
+    ).encode()
+    # The document report was written before the refusal; no page follows it,
+    # so the report on standard output is incomplete, as the reference's is.
+    written = stdout.getvalue()
+    if json:
+        assert written.endswith(b',"pages":[')
+    else:
+        assert written.endswith(b"Application info: none\n")
+    assert b'"page":1' not in written and b"page row" not in written
+
+
+def test_the_module_entry_point_writes_utf8_bytes(tmp_path: Path) -> None:
+    # "中文" in GB18030: the title must come out as UTF-8 whatever the console is.
+    data = bytearray(image_hn_with_bookmarks(1))
+    data[0x15C : 0x15C + 4] = b"\xd6\xd0\xce\xc4"
+    path = write(tmp_path, "input.hn", bytes(data))
+    completed = subprocess.run(
+        [sys.executable, "-m", "caj2pdf_py", "inspect", "--json", "--bookmarks", str(path)],
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == EXIT_SUCCESS, completed.stderr
+    assert completed.stderr == b""
+    assert (
+        completed.stdout
+        == (
+            '{"schema_version":1,"format":"HN","variant":"HN-A","conversion_supported":false,'
+            '"page_count":1,"has_outline":true,"bookmark_count":1,'
+            '"bookmarks":[{"title":"中文","page":1,"children":[]}],'
+            '"outline_warnings":0,"unsupported_reason":"not-implemented"}\n'
+        ).encode()
+    )
+    completed = subprocess.run(
+        [sys.executable, "-m", "caj2pdf_py", "inspect", str(tmp_path / "missing.caj")],
+        capture_output=True,
+        check=False,
+    )
+    assert completed.returncode == EXIT_FAILURE
+    assert completed.stdout == b""
+    assert completed.stderr.startswith(b"caj2pdf: error: cannot read '")
+    completed = subprocess.run(
+        [sys.executable, "-m", "caj2pdf_py", "inspect"], capture_output=True, check=False
+    )
+    assert completed.returncode == EXIT_USAGE
+    assert completed.stderr.endswith(b"Try 'caj2pdf --help' for more information.\n")
+
+
+def test_variant_names_match_the_reference() -> None:
+    assert Variant.HN_A.as_str() == "HN-A" and InputFormat.HN.name == "HN"

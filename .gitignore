@@ -1,0 +1,17 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+local_paths.json
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+*.nbc
+*.nbi

@@ -1,0 +1,147 @@
+"""numba kernel for type-0 row decoding.
+
+The kernel mirrors `qm.py` and `jbig1.py` register for register.  Tests check
+that it and the plain-Python reference produce identical rows.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from numba import njit
+
+MASK32 = 0xFFFFFFFF
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _byte_in(coded, pos, code):
+    # Beyond the coded end the input is a virtual zero: nothing is added and
+    # the position does not advance.
+    if pos < coded.shape[0]:
+        code = (code + (np.int64(coded[pos]) << 8)) & MASK32
+        pos += 1
+    return pos, code
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _renormalize(coded, pos, interval, code, counter):
+    while True:
+        if counter == 0:
+            pos, code = _byte_in(coded, pos, code)
+            counter = 8
+        interval <<= 1
+        code = (code << 1) & MASK32
+        counter -= 1
+        if interval >= 0x8000:
+            break
+    if counter == 0:
+        pos, code = _byte_in(coded, pos, code)
+        counter = 8
+    return pos, interval, code, counter
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _decode_symbol(coded, cx, state_index, mps, qe, nlps, nmps, sw, pos, interval, code, counter):
+    si = state_index[cx]
+    m = np.int64(mps[cx])
+    q = qe[si]
+    narrowed = interval - q
+    interval = narrowed
+    if (code >> 16) < narrowed:
+        if narrowed < 0x8000:
+            if narrowed < q:
+                state_index[cx] = nlps[si]
+                mps[cx] = np.uint8(m ^ sw[si])
+                bit = 1 - m
+            else:
+                state_index[cx] = nmps[si]
+                bit = m
+            pos, interval, code, counter = _renormalize(coded, pos, interval, code, counter)
+        else:
+            bit = m
+    else:
+        code = (code - (narrowed << 16)) & MASK32
+        interval = q
+        if narrowed >= q:
+            state_index[cx] = nlps[si]
+            mps[cx] = np.uint8(m ^ sw[si])
+            bit = 1 - m
+        else:
+            state_index[cx] = nmps[si]
+            bit = m
+        pos, interval, code, counter = _renormalize(coded, pos, interval, code, counter)
+    return bit, pos, interval, code, counter
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _pixel(row, width, x):
+    if x < 0 or x >= width:
+        return 0
+    return np.int64((row[x >> 3] >> (7 - (x & 7))) & 1)
+
+
+@njit(cache=True, nogil=True, inline="always")
+def _context(previous_two, previous, current, width, x):
+    # Current x-2..x-1, previous x-2..x+2, previous-two x-1..x+1, MSB first.
+    cx = _pixel(current, width, x - 2)
+    cx = (cx << 1) | _pixel(current, width, x - 1)
+    cx = (cx << 1) | _pixel(previous, width, x - 2)
+    cx = (cx << 1) | _pixel(previous, width, x - 1)
+    cx = (cx << 1) | _pixel(previous, width, x)
+    cx = (cx << 1) | _pixel(previous, width, x + 1)
+    cx = (cx << 1) | _pixel(previous, width, x + 2)
+    cx = (cx << 1) | _pixel(previous_two, width, x - 1)
+    cx = (cx << 1) | _pixel(previous_two, width, x)
+    cx = (cx << 1) | _pixel(previous_two, width, x + 1)
+    return cx
+
+
+@njit(cache=True, nogil=True)
+def decode_rows(coded, width, height, qe, nlps, nmps, sw):
+    """Decode `height` rows of `width` pixels.
+
+    Returns the rows in display order (`(width + 31) / 32 * 4` bytes each), the
+    number of coded bytes consumed and the number of decisions decoded.
+    """
+    stride = (width + 31) // 32 * 4
+    rows = np.zeros((height, stride), dtype=np.uint8)
+    state_index = np.zeros(1024, dtype=np.int32)
+    mps = np.zeros(1024, dtype=np.uint8)
+    previous_two = np.zeros(stride, dtype=np.uint8)
+    previous = np.zeros(stride, dtype=np.uint8)
+    current = np.zeros(stride, dtype=np.uint8)
+    pos = 0
+    interval = 0x10000
+    code = 0
+    counter = 0
+    symbols = 0
+    pos, code = _byte_in(coded, pos, code)
+    counter = 8
+    code = (code << 8) & MASK32
+    pos, code = _byte_in(coded, pos, code)
+    counter = 8
+    code = (code << 8) & MASK32
+    pos, code = _byte_in(coded, pos, code)
+    counter = 8
+    for y in range(height):
+        current[:] = 0
+        copy_previous, pos, interval, code, counter = _decode_symbol(
+            coded, 457, state_index, mps, qe, nlps, nmps, sw, pos, interval, code, counter
+        )
+        symbols += 1
+        if copy_previous:
+            current[:] = previous[:]
+        else:
+            for x in range(width):
+                cx = _context(previous_two, previous, current, width, x)
+                bit, pos, interval, code, counter = _decode_symbol(
+                    coded, cx, state_index, mps, qe, nlps, nmps, sw, pos, interval, code, counter
+                )
+                symbols += 1
+                if bit:
+                    current[x >> 3] |= np.uint8(0x80 >> (x & 7))
+        rows[y, :] = current[:]
+        spare = previous_two
+        previous_two = previous
+        previous = current
+        current = spare
+    return rows, pos, symbols
