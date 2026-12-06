@@ -25,6 +25,7 @@ uv run pytest -m full -q                           全部完整测试（含 27 �
 uv run ruff check .                                代码规范检查
 uv run mypy                                        类型检查
 uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Clean  构建 Windows 便携 zip 与安装包
 ```
 
 ## 阶段 0：准备和性能验证
@@ -175,7 +176,7 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
 
 ## 阶段 7：C8 / HN-B 原生文字页、OpenType 字体嵌入与 C8 URI 链接
 
-状态：已完成（2026-12-06，待用户检查点确认排版质量）。
+状态：已完成（2026-12-06，已通过用户检查点，提交 `b531a89`）。
 
 - 已解决的遗留事项（对应 `HANDOVER.md` §8）：
   - 彻底移除 `core/hnc8/structure.py` 中约 320 行阶段 1 临时原生文本框架解析代码，`inspect_text` 直接复用正式模块 `core/hnc8/native.py`。
@@ -214,15 +215,44 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
   - 独立只读对照复核（`Stage 7 Native Text Parity Reviewer`）：0 项 Critical，AST 与非文本扫描确认零嵌入字体/样例；修复所报全部 **3 项 High**（HN-B 拒绝 Type-0/Type-1 图像记录、`--fonts` 预设遇纯图像 HN/C8 保持逐字节一致且遇非 HN/C8 返回退出码 1、不完整 CAJViewer 目录自动探测不误报退出码 2）、**Medium**（`tables.py` 与 `xberg-ttf-parser` 10 项细节、`FILE#N` 字面文件名优先、CLI 重复/前置/退出码/解析规则与 `CAJ2PDF_FONT_DIRS` 支持；`SUBSET` 作为 CLI/目录默认嵌入模式保留为有意识的体积优化，显式 `--font-embedding full` 对齐 Rust `FULL`）及主要 **Low**（IEEE-754 远离零半入、`BaseException` 句柄释放、拒绝孤立代理码点、重复 `symbol_glyphs` 取首项、`italicAngle` `f32` 格式、`_SIZE_OF_FONT_OBJECT = 56`、`-o .` 防 `ValueError` 与过时文档字符串），补齐回归单测。
   - 最终验证（全部在最后一次代码修改后执行）：`ruff check .` 全通过、`mypy`（103 个源文件）0 问题、完整快速测试 **`873 passed, 39 deselected`（77.07s）**、Stage 7 真实样本验收 **`8 passed`（15.75s）**。
 
+## 阶段 8：Windows 独立打包、浏览器下载完善与收尾
+
+状态：已完成（2026-12-06，全 0–8 阶段全部收官）。
+
+- 浏览器下载与界面完善：
+  - `ui/delivery.py` 与 `ui/app.py`：新增带局域网口令会话鉴权与 `outputs_dir` 越界防护的 HTTP 下载端点 `/api/download/{job_id}`（RFC 5987 UTF-8 `Content-Disposition` 完整支持中文文件名、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`）与 `/api/download-all`（`ZIP_STORED` 批量打包、自动重名消歧、`BackgroundTask` 响应结束后自动删除 `.caj2pdf.zip.tmp`）；浏览器模式任务列表已完成行增加快捷下载图标，左侧边栏增加「打包下载全部 PDF (.zip)」按钮；更新设置弹窗过时文案并联动 `CAJ2PDF_FONT_DIRS` 自动检测。
+  - 修复 FastAPI 在 `from __future__ import annotations` 下的延迟注解解析问题；新增 `tests/unit/test_web_delivery.py`（5 项单测）。
+- 依赖瘦身与冻结运行适配：
+  - 从 `pyproject.toml` 移除运行时未使用的 `fonttools` 依赖；新增 `[dependency-groups] packaging`（`pyinstaller>=6.11.0`，实装 `6.22.3`）。
+  - `batch/models.py`：`default_data_dir()` 支持便携模式标记文件 `portable.flag`（冻结程序同目录存在该文件时将数据存入 `.\data`，仍允许 `CAJ2PDF_DATA_DIR` 覆盖）。
+  - `core/_jbig1_kernel.py` 与 `core/jbig2/_jbig2_kernel.py`：冻结态自动关闭磁盘缓存（`_CACHE = not getattr(sys, "frozen", False)`），避免 PyInstaller 下 `no locator available` 异常且绝不向只读安装目录写入 `.nbc`/`.nbi` 残留。
+- Windows 打包工具链（`packaging/`）与用户文档：
+  - `packaging/entry_cli.py`（控制台 CLI）与 `packaging/entry_gui.py`（无黑框窗口 GUI，含 `sys.stdout`/`sys.stderr` 空流防护与 `multiprocessing.freeze_support()`）。
+  - `packaging/generate_icon.py` 与 `packaging/caj2pdf.ico`（纯 Python 标准库生成 16/32/48/256 px 图标，无外部版权素材）。
+  - `packaging/caj2pdf.spec`：双 EXE（`caj2pdf-py.exe` CUI + `caj2pdf-gui.exe` GUI）共享同一 `PYZ` 与 `_internal/` 目录，打包 NiceGUI 静态资源、`pywebview`/`pythonnet`/`clr_loader` WebView2 桥接库、`llvmlite` 与包元数据，排除 dev/测试依赖。
+  - `packaging/caj2pdf.iss`：Inno Setup 6 脚本（默认每用户 `%LOCALAPPDATA%\Programs\caj2pdf-py` 无需提权，支持可选桌面快捷方式与用户 `PATH` 注册/干净移除，卸载时交互询问或经 `/PURGEDATA` 清理 `%LOCALAPPDATA%\caj2pdf-py`）。
+  - `packaging/build_windows.ps1`：一键构建便携 zip、安装包 exe 与 `dist/SHA256SUMS.txt`，内置零 `.ttf`/`.otf`/`.ttc`/样例文件门禁校验（`dist/` 与 `build/` 已在 `.gitignore` 中忽略）。
+  - `docs/USER_GUIDE.md`：简明中文用户手册（格式支持表、安装/便携/卸载、三种用法、外部字体配置、退出码与常见排查）。
+- 构建产物（均经零字体/样例门禁校验，位于本地 `dist/`，未提交入 Git）：
+  - `caj2pdf-py-0.1.0-win64-portable.zip`：**108.19 MB**（SHA-256 `dc0f296dba63e4ed96f3bd158cba327adbe8aa4ed5e531ae4092d19c782b31b1`）
+  - `caj2pdf-py-0.1.0-win64-setup.exe`：**87.67 MB**（SHA-256 `f0557d4db421a5dfe3cffd54a55b92a1647e8b598c49b5399eb67da1eeee8cc7`）
+- 端到端验收结果（耗时 87.4 秒）：
+  - 静默安装 `setup.exe` → 验证 `caj2pdf-py.exe`（PE 子系统 CUI=3）与 `caj2pdf-gui.exe`（GUI=2）、开始菜单组与 `HKCU\...\Uninstall` 注册表项、零字体/样例夹带。
+  - 在剥离 Python / `uv` / `.venv` 且未设 `PYTHONHOME`/`PYTHONPATH` 的进程环境中，使用已安装的 `caj2pdf-py.exe` 成功转换 **20 / 20 份真实样本（共 594 页）**：6 份原生文字（3 HN-B + 3 C8，含 `issue-66` 23 条 URI 链接与 `pypdfium2` 可选中文文字）、2 份图像 C8（JBIG1 + JBIG2）、2 份 HN-A（`issue-47` 37p + `issue-29` 48p）、3 份 KDH、2 份 PDF、5 份 CAJ（4 份严格模式含 `issue-77`/`issue-20`/`issue-25`/`issue-2` + `issue-39` 严格拒绝退出码 `1` 及 `--allow-damaged` 退出码 `3` 输出 80 页），另验证 1 份 TEB（`issue-61/1.teb`）明确拒绝退出码 `1` 且零残留文件。（说明：本验收在本机通过剥离环境变量模拟无 Python 进程环境，尚未在另一台完全未装 Python 的纯净 Windows 虚拟机上复测。）
+  - 实测已安装 `caj2pdf-py.exe web`：无口令下 `/api/download/{id}` 中文文件名与 `/api/download-all` 重名消歧 ZIP 下载均成功且临时 ZIP 自动删除；开启 `--password` 后未登录访问两个下载接口均返回 `401`。
+  - 实测便携 zip 解压运行：转换 `issue-66`（C8 原生）与 `issue-58`（C8 JBIG2）通过，启动 `web` 自动在 `.\data\queue.db` 创建便携数据库。
+  - 实测静默卸载 `unins000.exe /VERYSILENT`：安装目录、开始菜单目录与卸载注册表项全部**零残留**（因本机已有阶段 2 遗留的 `%LOCALAPPDATA%\caj2pdf-py`，本次未附加 `/PURGEDATA` 以免误删用户数据）。
+  - 最终代码检查（在所有代码修改完成后执行）：`ruff check .` 全通过、`mypy`（103 个源文件）0 问题、完整快速测试 **`878 passed, 39 deselected`（100.47s）**。
+
 ## 留到后续阶段处理的事项
 
 详细的说明见 `HANDOVER.md` 第 8 节。
 
+- 如需公开发布，建议另找一台完全未安装 Python 的纯净 Windows 10/11 机器（或 Windows Sandbox）实测双击安装、桌面窗口 WebView2 渲染与带 `/PURGEDATA` 卸载流程；并确认是否保留 `pyproject.toml` 中的作者信息（`Boris007 <450118331@qq.com>`）。
 - 跨平台通用系统字体 PostScript 名扫描（`caj2pdf-rust` `system_fonts.rs`，用于在未安装 CAJViewer 时扫描系统 `SimSun`/`Times New Roman` 等回退字体）暂未移植；当前支持 Windows `TTKN\CAJViewer*\Resource\cajfonts` 自动探测、`CAJ2PDF_FONT_DIRS` 环境变量以及显式 `--fonts`/`--font-<role>` 参数。
 - 压缩数据损坏时，报错的位置和具体原因可能与参考项目不同（使用了不同的解码库）。
-- `pyproject.toml` 的作者字段保留现有配置（`Boris007 <450118331@qq.com>`）。
+- `NH`、`TEB`、`CAA` 三种格式目前仅识别并报告“暂不支持”，与参考项目 `caj2pdf-rust` v0.8.1 一致。
 
-## 下一步
+## 后续状态
 
-1. **阶段 7 检查点**：等待用户抽检原生文字页 PDF 排版效果并确认。
-2. **阶段 8**：Windows 打包（安装程序与便携 zip，无需预装 Python）、浏览器下载体验、简明使用说明及 20 份样本端到端安装/卸载验证。
+阶段 0 至阶段 8 已全部完成，项目达到首个完整可分发版本（`0.1.0`）。

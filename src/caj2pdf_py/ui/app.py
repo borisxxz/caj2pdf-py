@@ -24,6 +24,7 @@ from ..batch.models import (
     detect_default_font_dir,
 )
 from ..batch.naming import render_output_filename
+from ..fonts import find_env_font_dir
 from .delivery import DesktopResultDelivery, WebResultDelivery
 from .intake import DesktopFileIntake, IntakeResult, WebFileIntake
 
@@ -157,6 +158,34 @@ def _notify_intake(result: IntakeResult) -> None:
         ui.notify(f"另有 {len(result.rejected) - 3} 项未能添加", type="warning")
 
 
+def _is_request_authenticated(
+    engine: BatchEngine,
+    request: object,
+    *,
+    browser_mode: bool,
+) -> bool:
+    """Verify LAN access password for direct FastAPI download routes."""
+    if not browser_mode:
+        return True
+    required = engine.get_settings().access_password
+    if not required:
+        return True
+    session = getattr(request, "session", None)
+    if not isinstance(session, dict):
+        return False
+    session_id = session.get("id")
+    if not isinstance(session_id, str):
+        return False
+    users = getattr(app.storage, "_users", None)
+    if not isinstance(users, dict):
+        return False
+    user_store = users.get(session_id)
+    if user_store is None:
+        return False
+    stored = str(user_store.get("auth_token", ""))
+    return hmac.compare_digest(stored, _password_token(required))
+
+
 def register_ui(
     engine: BatchEngine,
     *,
@@ -171,6 +200,13 @@ def register_ui(
     web_intake = WebFileIntake(engine)
     desktop_delivery = DesktopResultDelivery()
     web_delivery = WebResultDelivery()
+    if browser_mode:
+        web_delivery.register_routes(
+            engine,
+            is_authorized=lambda req: _is_request_authenticated(
+                engine, req, browser_mode=browser_mode
+            ),
+        )
 
     @ui.page("/login")
     def login_page() -> None:
@@ -396,17 +432,20 @@ def register_ui(
 
                     with ui.row().classes("w-full items-end gap-2"):
                         font_input = ui.input(
-                            "文字页字体目录（阶段 7 使用，留空则自动探测系统字体）",
+                            "文字页字体目录（留空则自动探测 CAJ2PDF_FONT_DIRS 与 CAJViewer 字体）",
                             value=current.font_dir,
                         ).classes("flex-1")
 
                         def auto_fill_fonts() -> None:
-                            detected = detect_default_font_dir()
+                            detected = find_env_font_dir() or detect_default_font_dir()
                             if detected:
                                 font_input.value = detected
                                 ui.notify(f"已识别本机字体目录：{detected}", type="positive")
                             else:
-                                ui.notify("未在默认位置检测到 CAJViewer 字体目录", type="info")
+                                ui.notify(
+                                    "未检测到 CAJ2PDF_FONT_DIRS 或完整 CAJViewer 字体目录",
+                                    type="info",
+                                )
 
                         ui.button("自动检测", on_click=auto_fill_fonts).props("outline dense")
 
@@ -618,6 +657,17 @@ def register_ui(
                         )
 
                 ui.separator().classes("my-2")
+                if browser_mode and stats.completed > 0:
+                    ui.button(
+                        f"打包下载全部 PDF ({stats.completed})",
+                        icon="folder_zip",
+                        on_click=lambda: _trigger_delivery(
+                            web_delivery.download_all(
+                                engine.list_jobs(), outputs_root=engine.outputs_dir
+                            )
+                        ),
+                    ).props("unelevated color=primary dense").classes("w-full")
+
                 if stats.failed + stats.cancelled > 0:
                     ui.button(
                         f"重试失败/取消 ({stats.failed + stats.cancelled})",
@@ -747,7 +797,7 @@ def register_ui(
                                 "w-16 text-xs text-right caj-tabular "
                                 "text-slate-500 dark:text-slate-400"
                             )
-                            with ui.row().classes("w-32 justify-end items-center gap-1.5"):
+                            with ui.row().classes("w-32 justify-end items-center gap-1.5 no-wrap"):
                                 badge_text = job.status.label_zh()
                                 if job.status is JobStatus.RUNNING and job.progress > 0:
                                     badge_text = f"转换中 {int(job.progress * 100)}%"
@@ -755,6 +805,17 @@ def register_ui(
                                     "text-xs font-medium px-2 py-0.5 rounded-md caj-tabular "
                                     + _status_badge_classes(job.status)
                                 )
+                                if browser_mode and job.status is JobStatus.COMPLETED:
+                                    ui.button(
+                                        icon="download",
+                                        on_click=lambda j=job: _trigger_delivery(
+                                            web_delivery.download_output(
+                                                j, allowed_root=engine.outputs_dir
+                                            )
+                                        ),
+                                    ).props("flat round dense size=sm color=primary").on(
+                                        "click.stop", lambda _: None
+                                    ).tooltip("下载 PDF")
 
         @ui.refreshable
         def render_detail_panel() -> None:
@@ -847,7 +908,7 @@ def register_ui(
                             "下载 PDF",
                             icon="download",
                             on_click=lambda j=job: _trigger_delivery(
-                                web_delivery.download_output(j)
+                                web_delivery.download_output(j, allowed_root=engine.outputs_dir)
                             ),
                         ).props("unelevated color=primary dense")
                         if job.status is not JobStatus.COMPLETED:

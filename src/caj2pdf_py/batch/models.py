@@ -112,10 +112,20 @@ class ThemeMode(StrEnum):
 
 
 def default_data_dir() -> Path:
-    """Default directory for `queue.db`, uploaded inputs and browser outputs."""
+    """Default directory for `queue.db`, uploaded inputs and browser outputs.
+
+    Order of precedence:
+    1. `CAJ2PDF_DATA_DIR` environment variable override.
+    2. Portable frozen bundle (`portable.flag` next to the executable) -> `<exe_dir>/data`.
+    3. Per-user OS application data directory (`%LOCALAPPDATA%\\caj2pdf-py` on Windows).
+    """
     override = os.environ.get("CAJ2PDF_DATA_DIR", "").strip()
     if override:
         return Path(override).expanduser().resolve()
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        if (exe_dir / "portable.flag").is_file():
+            return exe_dir / "data"
     if sys.platform == "win32":
         local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
         if local_app_data:

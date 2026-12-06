@@ -7,10 +7,15 @@ Loaded lazily so module import and CLI inspect pay zero JIT startup cost.
 
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 from numba import njit  # type: ignore[import-untyped]
 
 from .mq_standard import STANDARD_STATES
+
+# PyInstaller frozen archives lack writable source-file locators for Numba disk cache.
+_CACHE = not getattr(sys, "frozen", False)
 
 QE_ARR = np.array([s[0] for s in STANDARD_STATES], dtype=np.int64)
 NEXT_MPS_ARR = np.array([s[1] for s in STANDARD_STATES], dtype=np.uint8)
@@ -22,7 +27,7 @@ ERR_MISSING_TERMINATOR = 1
 ERR_INVALID_MARKER = 2
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=_CACHE, nogil=True)
 def _mq_decode_one(
     data: np.ndarray,
     span_len: int,
@@ -125,7 +130,7 @@ def _mq_decode_one(
     return (ERR_OK, 0, bit, bp, current_byte, interval, code, bit_counter, synth)
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=_CACHE, nogil=True)
 def decode_template2_row(
     data: np.ndarray,
     span_len: int,
@@ -200,7 +205,7 @@ def decode_template2_row(
     return (ERR_OK, 0, bp, current_byte, interval, code, bit_counter, synth, symbols)
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=_CACHE, nogil=True)
 def decode_template1_row(
     data: np.ndarray,
     span_len: int,

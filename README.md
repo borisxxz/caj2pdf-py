@@ -2,7 +2,7 @@
 
 用 Python 把知网下载的 CAJ、HN、KDH、C8 等文档转换成 PDF，支持批处理和图形界面。
 
-项目正在按阶段实施，当前的进度和用法见 `PROGRESS.md`。
+项目已完成阶段 0–8 全部里程碑（`0.1.0`），详细进度见 `PROGRESS.md`，面向最终用户的简明使用说明见 `docs/USER_GUIDE.md`。
 
 转换规则参照开源项目 caj2pdf-rust（MIT 许可）实现；版权声明与 MIT 许可条款见 `LICENSE`。
 本项目不附带任何字体，也不附带任何样例文档。
@@ -21,7 +21,7 @@
 - `--ttkn-response-file FILE`：从指定文件读取区分大小写的 32 位十六进制 ASCII TTKN 响应串，用于解密已测量的 TTKN 加密 PDF（不访问网络；拒绝 `-` 与空路径；响应内容不会出现在错误信息中；同步保护该文件不被 `--output` 覆盖）。
 - `-f, --force`：允许覆盖已存在的输出文件（默认拒绝覆盖，含悬空符号链接；即使指定 `--force` 也拒绝覆盖与输入、响应文件或已打开字体相同的文件）。
 
-当前阶段（阶段 7）支持：
+当前版本（`0.1.0`，已完成全部 0–8 阶段）支持：
 - **CAJ（`CAJ\0`）文档**：页表与 308 字节 GB18030 目录严格校验、无头 PDF 片段流式扫描与经典 xref 重建、缺失 `/Pages` 树合成（无 `/MediaBox` 时对齐 CAJViewer 使用 Letter `[0 0 612 792]` 兜底）、全部已测量无损损坏修复（`epilogue`、`empty_form`、`orphan`、`catalog_recovery`、`pattern_matrix`、`source_path`、`stream_substitution`、`link_repair` 及跨行前缀/间接 `/Length` 重试），以及 `--allow-damaged` 空白页兜底。
 - **PDF 文档**：结构校验、纯净 PDF 逐字节原样复制、尾部 `WebFastLoad*` 元数据剥离、已测量重复 `/MediaBox` / `stream\r` / 孤立间隙 / 过期 `/Parent` / 目录链表 / 等价透明度资源 / 嵌套空 Form 增量修复，以及基于显式响应串的 **TTKN 加密 PDF** 流式解密。
 - **KDH 文档**：头部签名与版本校验、偏移 `254` 起 6 字节循环异或（`FZHMEI`）按需解码、有界 `startxref`/`%%EOF` 定位与完整 PDF 校验修复。
@@ -29,14 +29,26 @@
   - 图像型页面：Type-0 JBIG1 黑白图像、Type-1/Type-2 JPEG 图像、Type-3 JBIG2 图像、HN-A 书签导入与 C8 `CNKI_DOI`/`CNKI_URL` 元数据（传入外部字体时输出保持逐字节一致）。
   - 原生文字页（C8 模式 2 与 HN-B 模式 0/2）：接入外部 OpenType/TrueType/TTC/CFF1 字体，生成可选择/可复制的 `Type0`/`ToUnicode` PDF 文字层、内联图像（含 `bilevel_overlay` 正片叠底）、矢量细线/根号折线/装饰花边与 **C8 URI 可点击链接注释**（若出现私用区视觉替代字形，向标准错误输出警告并在 `ActualText` 中保留原始码位，退出码仍为 `0`）。
 
-下一步（阶段 8）将完成 Windows 安装包与便携 zip 打包及端到端验证。
+## Windows 打包与分发（无需 Python）
+
+运行一键构建脚本生成免安装便携压缩包与 Inno Setup 6 安装程序（需已安装 `uv` 与 Inno Setup 6；产物输出至 `dist/`，自动校验零字体与零样例夹带）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Clean
+```
+
+- `caj2pdf-py-<版本>-win64-setup.exe`：标准 Windows 安装包（默认安装至 `%LOCALAPPDATA%\Programs\caj2pdf-py`，无需管理员权限；支持卸载清理与 `/PURGEDATA`）。
+- `caj2pdf-py-<版本>-win64-portable.zip`：免安装便携包（含 `portable.flag`，数据保存在同级 `.\data`）。
+- 双启动器共享同一 `_internal/` 运行时：`caj2pdf-gui.exe`（无黑框桌面窗口）与 `caj2pdf-py.exe`（命令行 / `web` 服务）。
+
+完整安装、字体配置与排障说明见 `docs/USER_GUIDE.md`。
 
 ## 图形界面与批处理（gui / web 命令）
 
 - 桌面窗口模式：`uv run python -m caj2pdf_py gui`
 - 浏览器服务模式：`uv run python -m caj2pdf_py web [--host 127.0.0.1] [--port 8765] [--password 访问口令]`
 
-支持批量添加文件或文件夹、自动识别文档格式与页数、SQLite 本地队列持久化、暂停/取消/失败重试、输出命名与重名策略、深浅色主题切换，以及局域网访问口令、上传大小上限和文件保留天数控制。
+支持批量添加文件或文件夹、自动识别文档格式与页数、SQLite 本地队列持久化、暂停/取消/失败重试、输出命名与重名策略、深浅色主题切换，以及局域网访问口令、上传大小上限和文件保留天数控制。浏览器模式下支持带口令鉴权的单文件下载（保留中文文件名）与「打包下载全部 PDF (.zip)」（自动重名消歧并清理临时压缩包）。
 
 ## 检查文档（inspect 命令）
 

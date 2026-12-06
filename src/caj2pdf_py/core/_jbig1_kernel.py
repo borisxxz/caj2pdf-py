@@ -7,13 +7,17 @@ synthesized-byte counts and symbol counts.
 
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 from numba import njit
 
 MASK32 = 0xFFFFFFFF
+# PyInstaller frozen archives lack writable source-file locators for Numba disk cache.
+_CACHE = not getattr(sys, "frozen", False)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=_CACHE, nogil=True, inline="always")
 def _byte_in(coded, pos, code, synth):
     # Beyond the coded end the input is a virtual zero: nothing is added and
     # the position does not advance, while synthesized_inputs increments.
@@ -25,7 +29,7 @@ def _byte_in(coded, pos, code, synth):
     return pos, code, synth
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=_CACHE, nogil=True, inline="always")
 def _renormalize(coded, pos, interval, code, counter, synth):
     while True:
         if counter == 0:
@@ -42,7 +46,7 @@ def _renormalize(coded, pos, interval, code, counter, synth):
     return pos, interval, code, counter, synth
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=_CACHE, nogil=True, inline="always")
 def _decode_symbol(
     coded, cx, state_index, mps, qe, nlps, nmps, sw, pos, interval, code, counter, synth
 ):
@@ -81,14 +85,14 @@ def _decode_symbol(
     return bit, pos, interval, code, counter, synth
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=_CACHE, nogil=True, inline="always")
 def _pixel(row, width, x):
     if x < 0 or x >= width:
         return 0
     return np.int64((row[x >> 3] >> (7 - (x & 7))) & 1)
 
 
-@njit(cache=True, nogil=True, inline="always")
+@njit(cache=_CACHE, nogil=True, inline="always")
 def _context(previous_two, previous, current, width, x):
     # Current x-2..x-1, previous x-2..x+2, previous-two x-1..x+1, MSB first.
     cx = _pixel(current, width, x - 2)
@@ -104,7 +108,7 @@ def _context(previous_two, previous, current, width, x):
     return cx
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=_CACHE, nogil=True)
 def init_registers(coded):
     """Initialize `(pos, interval, code, counter, synth)` with three byte inputs."""
     pos = 0
@@ -120,7 +124,7 @@ def init_registers(coded):
     return pos, interval, code, counter, synth
 
 
-@njit(cache=True, nogil=True)
+@njit(cache=_CACHE, nogil=True)
 def decode_one_row(
     coded,
     width,
