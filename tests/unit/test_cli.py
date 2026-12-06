@@ -175,15 +175,20 @@ def test_help_and_version_exit_zero(capsys) -> None:
 
 
 def test_the_help_text_states_what_this_build_does(capsys) -> None:
-    """The top-level help states the Stage 3 scope: image-based HN and C8 documents
-    convert, and only the HN-A outline is read."""
+    """The top-level help states the Stage 5 scope: PDF, KDH, and image-based HN/C8
+    documents convert, and PDF/KDH/HN/C8 metadata is read."""
     assert main(["--help"]) == EXIT_SUCCESS
     # The help wraps its lines; compare it with the line breaks removed.
     out = " ".join(capsys.readouterr().out.split())
-    assert "converts image-based HN and C8 documents to PDF" in out
-    assert "reads the metadata of HN and C8 documents and the outline of HN-A documents" in out
+    assert "converts PDF" in out
+    assert "KDH, and image-based HN and C8 documents to PDF" in out
+    assert (
+        "reads the metadata of PDF, KDH, HN and C8 documents and the outline of HN-A documents"
+        in out
+    )
     assert "outlines of HN and C8" not in out
     assert "caj2pdf convert INPUT -o OUTPUT" in out
+    assert "--ttkn-response-file FILE" in out
 
 
 def test_inspect_prints_text_and_json(tmp_path: Path, capsys, monkeypatch) -> None:
@@ -217,9 +222,36 @@ def test_inspect_prints_text_and_json(tmp_path: Path, capsys, monkeypatch) -> No
     )
 
 
+def _valid_minimal_pdf() -> bytes:
+    buf = bytearray(b"%PDF-1.4\n")
+    offs = []
+    for num, body in (
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 100 100] >>"),
+        (3, b"<< /Type /Page /Parent 2 0 R >>"),
+    ):
+        offs.append(len(buf))
+        buf.extend(f"{num} 0 obj\n".encode("ascii") + body + b"\nendobj\n")
+    xref_at = len(buf)
+    buf.extend(b"xref\n0 4\n0000000000 65535 f \n")
+    for off in offs:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    buf.extend(f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n".encode("ascii"))
+    return bytes(buf)
+
+
+def _valid_minimal_kdh() -> bytes:
+    from caj2pdf_py.core.kdh import HEADER_SIGNATURE, PDF_START, xor_bytes
+
+    header = bytearray(PDF_START)
+    header[: len(HEADER_SIGNATURE)] = HEADER_SIGNATURE
+    header[0x28:0x2C] = b"\x00\x00\x02\x00"
+    return bytes(header) + xor_bytes(0, _valid_minimal_pdf())
+
+
 def test_inspect_reports_every_recognized_format(tmp_path: Path, capsys) -> None:
-    write(tmp_path, "doc.pdf", b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n")
-    write(tmp_path, "doc.kdh", kdh(b"not a pdf"))
+    write(tmp_path, "doc.pdf", _valid_minimal_pdf())
+    write(tmp_path, "doc.kdh", _valid_minimal_kdh())
     write(tmp_path, "doc.c8", image_c8())
     write(tmp_path, "doc.hn", hn_b(2))
     write(tmp_path, "doc.teb", b"TEB" + bytes(64))
@@ -235,14 +267,14 @@ def test_inspect_reports_every_recognized_format(tmp_path: Path, capsys) -> None
         (
             "doc.pdf",
             '{"schema_version":1,"format":"PDF","variant":null,'
-            f'{common}false,"page_count":null,"has_outline":null,"bookmark_count":null,'
-            '"bookmarks":null,"outline_warnings":null,"unsupported_reason":"not-implemented"}',
+            f'{common}true,"page_count":1,"has_outline":false,"bookmark_count":null,'
+            '"bookmarks":null,"outline_warnings":null}',
         ),
         (
             "doc.kdh",
             '{"schema_version":1,"format":"KDH","variant":null,'
-            f'{common}false,"page_count":null,"has_outline":null,"bookmark_count":null,'
-            '"bookmarks":null,"outline_warnings":null,"unsupported_reason":"not-implemented"}',
+            f'{common}true,"page_count":1,"has_outline":false,"bookmark_count":null,'
+            '"bookmarks":null,"outline_warnings":null}',
         ),
         (
             "doc.c8",

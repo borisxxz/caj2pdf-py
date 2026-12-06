@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, cast
 
-from .core.convert import ConvertOptions, convert
+from .core.convert import ConvertOptions, convert, convert_with_ttkn_response
 from .core.detect import InputFormat, Progress
 from .core.error import Caj2pdfError, invalid
 from .core.hnc8 import ImageRecord, PageRecord, TextStructure
@@ -45,6 +45,7 @@ from .core.inspect import (
 )
 from .core.iosrc import ByteSink, Cancellation, FileSource
 from .core.limits import Limits
+from .core.pdf import TtknResponse
 
 __all__ = [
     "EXIT_CANCELLED",
@@ -75,32 +76,37 @@ EXIT_CANCELLED = 130
 COPY_CHUNK = 64 * 1024
 """Bytes read from standard input at a time while spooling it (files.rs:21)."""
 
-TOP_USAGE = """usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force]
-       caj2pdf inspect INPUT [--json] [--bookmarks] [--pages]
-       caj2pdf gui [--data-dir DIR]
-       caj2pdf web [--host HOST] [--port PORT] [--no-open] [--data-dir DIR] [--password PWD]"""
+TOP_USAGE = (
+    "usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force]"
+    " [--ttkn-response-file FILE]\n"
+    "       caj2pdf inspect INPUT [--json] [--bookmarks] [--pages]\n"
+    "       caj2pdf gui [--data-dir DIR]\n"
+    "       caj2pdf web [--host HOST] [--port PORT] [--no-open] [--data-dir DIR] [--password PWD]"
+)
 
 ABOUT = """Convert and inspect CNKI CAJ-family documents via CLI, desktop window or web UI.
 
-This build converts image-based HN and C8 documents to PDF, recognizes CAJ,
-KDH, PDF, HN, C8, NH, TEB and CAA inputs, and reads the metadata of HN and C8
-documents and the outline of HN-A documents.
+This build converts PDF (including measured TTKN response-auth files), KDH, and
+image-based HN and C8 documents to PDF, recognizes CAJ, KDH, PDF, HN, C8, NH,
+TEB and CAA inputs, and reads the metadata of PDF, KDH, HN and C8 documents and
+the outline of HN-A documents.
 
 Exit status: 0 on success, 2 for invalid arguments, 1 for other failures."""
 
 CONVERT_HELP = """Convert a supported document to PDF
 
-Usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force]
+Usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force] [--ttkn-response-file FILE]
 
 Arguments:
   INPUT   Source document (- for standard input)
 
 Options:
-  -o, --output FILE   Output PDF path
-      --no-bookmarks  Omit document bookmarks
-  -f, --force         Overwrite an existing output file
-  -h, --help          Print help
-  -V, --version       Print version"""
+  -o, --output FILE               Output PDF path
+      --no-bookmarks              Omit document bookmarks
+      --ttkn-response-file FILE   Read case-sensitive 32-hex TTKN response from FILE
+  -f, --force                     Overwrite an existing output file
+  -h, --help                      Print help
+  -V, --version                   Print version"""
 
 GUI_HELP = """Launch the desktop window (pywebview + NiceGUI)
 
@@ -177,6 +183,7 @@ class ConvertCommand:
     output: str
     bookmarks: bool = True
     force: bool = False
+    ttkn_response_file: str | None = None
 
 
 @dataclass(frozen=True)
@@ -246,6 +253,7 @@ def _parse_convert(args: Sequence[str]) -> Command:
     output: str | None = None
     bookmarks = True
     force = False
+    ttkn_response_file: str | None = None
     positional_only = False
     index = 0
     while index < len(args):
@@ -272,6 +280,18 @@ def _parse_convert(args: Sequence[str]) -> Command:
                 bookmarks = False
                 index += 1
                 continue
+            if name == "--ttkn-response-file":
+                if ttkn_response_file is not None:
+                    raise UsageError(
+                        "option '--ttkn-response-file' was given more than once"
+                    )
+                ttkn_path, index = _consume_option_value(args, index, name, assigned, value)
+                if not ttkn_path or ttkn_path == "-":
+                    raise UsageError(
+                        "--ttkn-response-file requires a nonempty file path, not standard input"
+                    )
+                ttkn_response_file = ttkn_path
+                continue
             if name in ("-f", "--force"):
                 _refuse_attached_value(name, assigned, value)
                 force = True
@@ -289,7 +309,13 @@ def _parse_convert(args: Sequence[str]) -> Command:
         raise UsageError("empty path argument")
     if output is None:
         raise UsageError("missing --output FILE")
-    return ConvertCommand(input=source, output=output, bookmarks=bookmarks, force=force)
+    return ConvertCommand(
+        input=source,
+        output=output,
+        bookmarks=bookmarks,
+        force=force,
+        ttkn_response_file=ttkn_response_file,
+    )
 
 
 def _consume_option_value(
@@ -669,6 +695,37 @@ def run(
     return _run_inspect(command, stdin, stdout, stderr, cancellation)
 
 
+def _check_output_target(
+    out_path: Path,
+    protected: Sequence[tuple[str, BinaryIO]],
+    *,
+    force: bool,
+) -> str | None:
+    """Fail-closed check against directories, protected open inputs, and clobbering."""
+    if out_path.is_dir():
+        return f"'{out_path}' is a directory"
+    try:
+        out_stat = os.stat(out_path)
+    except FileNotFoundError:
+        out_stat = None
+    except OSError as error:
+        return f"cannot open '{out_path}' for identity check: {_io_error_text(error)}"
+    if out_stat is not None:
+        for label, handle in protected:
+            try:
+                in_stat = os.fstat(handle.fileno())
+            except OSError as error:
+                return f"cannot open {label} for identity check: {_io_error_text(error)}"
+            if os.path.samestat(in_stat, out_stat):
+                return (
+                    f"output '{out_path}' is the same file as input {label};"
+                    " refusing to overwrite an input"
+                )
+    if not force and os.path.lexists(out_path):
+        return f"output '{out_path}' already exists (pass --force to overwrite)"
+    return None
+
+
 def _run_convert(
     command: ConvertCommand,
     stdin: BinaryIO | None,
@@ -678,32 +735,38 @@ def _run_convert(
     limits = Limits()
     name = "standard input" if command.input == "-" else f"'{command.input}'"
     out_path = Path(command.output)
-    if out_path.is_dir():
-        return _diagnose(stderr, f"'{command.output}' is a directory", EXIT_FAILURE)
-    if not command.force and out_path.exists():
-        return _diagnose(
-            stderr,
-            f"output '{command.output}' already exists (pass --force to overwrite)",
-            EXIT_FAILURE,
-        )
-    if command.input != "-" and out_path.exists():
-        try:
-            if os.path.samefile(command.input, out_path):
-                return _diagnose(
-                    stderr,
-                    "input and output must not refer to the same file",
-                    EXIT_FAILURE,
-                )
-        except OSError:
-            pass
 
+    # Open in Rust order: input -> response -> output check, keeping handles open until commit.
     try:
         handle, close = _open_input(command.input, limits.max_input_bytes, stdin)
     except InputFailure as error:
         return _diagnose(stderr, error.message, EXIT_FAILURE)
 
+    protected: list[tuple[str, BinaryIO]] = []
+    if command.input != "-":
+        protected.append((name, handle))
+
+    resp_handle: BinaryIO | None = None
+    resp_close: Callable[[], None] | None = None
+    ttkn_response: TtknResponse | None = None
     tmp_path = out_path.with_name(f".{out_path.stem}.{uuid.uuid4().hex[:8]}.caj2pdf.tmp")
     try:
+        if command.ttkn_response_file is not None:
+            resp_label = f"'{command.ttkn_response_file}'"
+            try:
+                resp_handle, resp_close = _open_input(command.ttkn_response_file, 34, None)
+            except InputFailure as error:
+                return _diagnose(stderr, error.message, EXIT_FAILURE)
+            protected.append((resp_label, resp_handle))
+            try:
+                ttkn_response = _read_ttkn_response_handle(resp_handle)
+            except InputFailure as error:
+                return _diagnose(stderr, error.message, EXIT_FAILURE)
+
+        target_err = _check_output_target(out_path, protected, force=command.force)
+        if target_err is not None:
+            return _diagnose(stderr, target_err, EXIT_FAILURE)
+
         out_path.parent.mkdir(parents=True, exist_ok=True)
         progress = _Reported(cancellation)
         try:
@@ -711,13 +774,23 @@ def _run_convert(
         except Caj2pdfError as error:
             return _diagnose(stderr, f"cannot convert {name}: {error}", EXIT_FAILURE)
         with open(tmp_path, "wb") as out_file:
-            report = convert(
-                source,
-                out_file,
-                limits,
-                progress,
-                ConvertOptions(include_bookmarks=command.bookmarks),
-            )
+            opts = ConvertOptions(include_bookmarks=command.bookmarks)
+            if ttkn_response is not None:
+                report = convert_with_ttkn_response(
+                    source, out_file, ttkn_response, limits, progress, opts
+                )
+            else:
+                report = convert(source, out_file, limits, progress, opts)
+            out_file.flush()
+            try:
+                os.fsync(out_file.fileno())
+            except OSError:
+                pass
+        commit_err = _check_output_target(out_path, protected, force=command.force)
+        if commit_err is not None:
+            tmp_path.unlink(missing_ok=True)
+            return _diagnose(stderr, commit_err, EXIT_FAILURE)
+        os.replace(tmp_path, out_path)
         info_for_warnings = DocumentInfo(
             format=report.format,
             variant=report.variant,
@@ -728,14 +801,6 @@ def _run_convert(
             write_warnings(stderr, info_for_warnings)
         except (OSError, ValueError):
             pass
-        if not command.force and out_path.exists():
-            tmp_path.unlink(missing_ok=True)
-            return _diagnose(
-                stderr,
-                f"output '{command.output}' already exists (pass --force to overwrite)",
-                EXIT_FAILURE,
-            )
-        os.replace(tmp_path, out_path)
         return EXIT_SUCCESS
     except Caj2pdfError as error:
         tmp_path.unlink(missing_ok=True)
@@ -758,8 +823,46 @@ def _run_convert(
             EXIT_FAILURE,
         )
     finally:
+        if ttkn_response is not None:
+            ttkn_response.clear()
         tmp_path.unlink(missing_ok=True)
+        if resp_close is not None:
+            resp_close()
         close()
+
+
+_ASCII_WS_SET = frozenset((9, 10, 12, 13, 32))
+
+
+def _read_ttkn_response_handle(handle: BinaryIO) -> TtknResponse:
+    """Read up to 35 bytes from an open TTKN response file without leaking contents."""
+    buf = bytearray(35)
+    length = 0
+    try:
+        while length < 35:
+            chunk = handle.read(35 - length)
+            if not chunk:
+                break
+            n = len(chunk)
+            buf[length : length + n] = chunk
+            length += n
+    except OSError:
+        for i in range(len(buf)):
+            buf[i] = 0
+        raise InputFailure("cannot read TTKN response file") from None
+    try:
+        start = 0
+        end = length
+        while start < end and buf[start] in _ASCII_WS_SET:
+            start += 1
+        while end > start and buf[end - 1] in _ASCII_WS_SET:
+            end -= 1
+        return TtknResponse(memoryview(buf)[start:end])
+    except Caj2pdfError as error:
+        raise InputFailure(str(error)) from None
+    finally:
+        for i in range(len(buf)):
+            buf[i] = 0
 
 
 def _run_inspect(

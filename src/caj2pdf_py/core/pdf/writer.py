@@ -65,9 +65,28 @@ class _Output:
     def position(self) -> int:
         return self._counter.value
 
+    @position.setter
+    def position(self, value: int) -> None:
+        self._counter.value = value
+
     def ensure_healthy(self) -> None:
         if self.failed:
             raise invalid("PDF writer cannot continue after a sink failure")
+
+    def write_unbounded(self, data: bytes | bytearray | memoryview) -> None:
+        """Write without the 10-digit classic xref ceiling (used for clean PDF pass-through)."""
+        self.ensure_healthy()
+        try:
+            write_counted(
+                self._sink,
+                data,
+                self.limits,
+                self._counter,
+                self.cancellation,
+            )
+        except Caj2pdfError:
+            self.failed = True
+            raise
 
     def write(self, data: bytes | bytearray | memoryview) -> None:
         self.ensure_healthy()
@@ -90,11 +109,7 @@ class _Output:
 
     def flush(self) -> None:
         self.ensure_healthy()
-        try:
-            check_cancelled(self.cancellation)
-        except Caj2pdfError:
-            self.failed = True
-            raise
+        check_cancelled(self.cancellation)
         flush_fn = getattr(self._sink, "flush", None)
         if flush_fn is not None:
             try:
@@ -102,11 +117,7 @@ class _Output:
             except OSError as exc:
                 self.failed = True
                 raise from_os_error(exc) from None
-        try:
-            check_cancelled(self.cancellation)
-        except Caj2pdfError:
-            self.failed = True
-            raise
+        check_cancelled(self.cancellation)
 
 
 class PdfWriter:

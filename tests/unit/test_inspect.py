@@ -350,9 +350,7 @@ def test_families_without_page_records_skip_the_page_report() -> None:
 @pytest.mark.parametrize(
     ("data", "format", "reason"),
     [
-        (b"%PDF-1.4\n%%EOF\n", InputFormat.PDF, "not-implemented"),
         (b"CAJ\0" + bytes(64), InputFormat.CAJ, "not-implemented"),
-        (KDH_HEADER_SIGNATURE, InputFormat.KDH, "not-implemented"),
         (b"TEB" + bytes(64), InputFormat.TEB, "not-implemented"),
         (CAA_DESCRIPTOR, InputFormat.CAA, "target-descriptor"),
     ],
@@ -360,9 +358,8 @@ def test_families_without_page_records_skip_the_page_report() -> None:
 def test_families_without_readers_report_unknown_counts(
     data: bytes, format: InputFormat, reason: str
 ) -> None:
-    """PDF, CAJ and KDH have no reader here: the family is reported and every
-    count the reader would give is unknown, never guessed.  This build converts
-    nothing, so the family is not convertible and says why."""
+    """CAJ, TEB and CAA have no metadata reader yet: the family is reported and
+    every count stays unknown, never guessed."""
     info = inspect(BytesSource(data), Limits(), options=InspectOptions(structure=True))
     assert info.format is format
     assert info.variant is None and info.page_count is None
@@ -387,17 +384,17 @@ def test_families_without_readers_report_unknown_counts(
     assert info.input_bytes_read > 0
 
 
-def test_this_build_converts_hn_and_c8_and_says_so() -> None:
-    """Stage 3 ports image-based HN and C8 conversion: those two families report
-    `conversion_supported` true, no reason and an "experimental" line (the
-    reference's wording for them).  Every other family stays unsupported; CAA
-    keeps the reason the reference gives it, which describes the input."""
-    assert CONVERTIBLE_FORMATS == frozenset({InputFormat.HN, InputFormat.C8})
+def test_this_build_converts_pdf_kdh_hn_and_c8_and_says_so() -> None:
+    """Stage 5 converts PDF, KDH (`supported`) and HN/C8 (`experimental`).
+    Every other family stays unsupported; CAA keeps `target-descriptor`."""
+    expected_set = frozenset({InputFormat.PDF, InputFormat.KDH, InputFormat.HN, InputFormat.C8})
+    assert CONVERTIBLE_FORMATS == expected_set
     for format in InputFormat:
-        convertible = format in (InputFormat.HN, InputFormat.C8)
+        convertible = format in expected_set
         info = DocumentInfo.unknown(format)
         measured = DocumentInfo(format, Variant.HN_B if format is InputFormat.HN else None, 1)
         if convertible:
+            label = "experimental" if format in (InputFormat.HN, InputFormat.C8) else "supported"
             assert conversion_supported(format) is True, format
             assert unsupported_reason(format) is None, format
             assert render(True, info, False) == (
@@ -408,11 +405,11 @@ def test_this_build_converts_hn_and_c8_and_says_so() -> None:
                 '"outline_warnings":null}\n'
             ), format
             assert render(False, info, False) == (
-                f"Format: {format.name}\nConversion: experimental\n"
+                f"Format: {format.name}\nConversion: {label}\n"
                 "Pages: unknown\nOutline: unknown\n"
             ), format
             assert '"conversion_supported":true,' in render(True, measured, False), format
-            assert "\nConversion: experimental" in render(False, measured, False), format
+            assert f"\nConversion: {label}" in render(False, measured, False), format
             continue
         reason = "target-descriptor" if format is InputFormat.CAA else "not-implemented"
         assert conversion_supported(format) is False, format
@@ -438,24 +435,47 @@ def test_this_build_converts_hn_and_c8_and_says_so() -> None:
 
 
 def test_kdh_structure_reports_the_leading_signature() -> None:
+    from caj2pdf_py.core.kdh import PDF_START, xor_bytes
+
+    buf = bytearray(b"%PDF-1.4\n")
+    offs = []
+    for num, body in (
+        (1, b"<< /Type /Catalog /Pages 2 0 R >>"),
+        (2, b"<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 100 100] >>"),
+        (3, b"<< /Type /Page /Parent 2 0 R >>"),
+    ):
+        offs.append(len(buf))
+        buf.extend(f"{num} 0 obj\n".encode("ascii") + body + b"\nendobj\n")
+    xref_at = len(buf)
+    buf.extend(b"xref\n0 4\n0000000000 65535 f \n")
+    for off in offs:
+        buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    buf.extend(f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n".encode("ascii"))
+    valid_kdh = bytearray(PDF_START)
+    valid_kdh[: len(KDH_HEADER_SIGNATURE)] = KDH_HEADER_SIGNATURE
+    valid_kdh[0x28:0x2C] = b"\x00\x00\x02\x00"
+    valid_kdh.extend(xor_bytes(0, bytes(buf)))
+
     supported = inspect(
-        BytesSource(KDH_HEADER_SIGNATURE + b"\0" * 8),
+        BytesSource(bytes(valid_kdh)),
         Limits(),
         options=InspectOptions(structure=True),
     )
     assert supported.structure == KdhStructure(KDH_HEADER_SIGNATURE, True)
-    assert supported.page_count is None
+    assert supported.page_count == 1
+    assert supported.has_outline is False
     other = b"KDH 2.00 Copyright(C) 2001 OTHER" + b"\xff" * 4
     unsupported = inspect(BytesSource(other), Limits(), options=InspectOptions(structure=True))
     assert unsupported.structure == KdhStructure(other[:32], False)
     assert unsupported.page_count is None
     # Detection reads the five signature bytes; the structure reads 32 more.
     assert unsupported.input_bytes_read == 37
-    without = inspect(BytesSource(other), Limits())
-    assert without.structure is None and without.input_bytes_read == 5
+    # Without structure=True, KdhPdfSource.open validates the wrapper and raises TruncatedError.
+    with pytest.raises(TruncatedError):
+        inspect(BytesSource(other), Limits())
 
 
-@pytest.mark.parametrize("format", [InputFormat.PDF, InputFormat.NH])
+@pytest.mark.parametrize("format", [InputFormat.NH, InputFormat.TEB])
 def test_an_explicit_format_skips_detection(format: InputFormat) -> None:
     progress = []
 

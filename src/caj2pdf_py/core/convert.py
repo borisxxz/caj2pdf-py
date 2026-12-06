@@ -1,9 +1,9 @@
 """Top-level document conversion entrypoint (`operations/convert.rs`).
 
 Ported from caj2pdf-rust `crates/caj2pdf-core/src/operations/convert.rs` (MIT licence).
-Currently supports HN and C8 image-based documents (Type-0 JBIG1, Type-1/Type-2
-JPEG, and Type-3 JBIG2); PDF/KDH (Stage 5), CAJ (Stage 6) and native C8/HN-B
-text pages (Stage 7) follow in subsequent stages.
+Supports PDF pass-through & TTKN decryption, KDH decoding, and HN/C8 image-based
+composition (Type-0 JBIG1, Type-1/Type-2 JPEG, and Type-3 JBIG2). CAJ (Stage 6)
+and native C8/HN-B text pages (Stage 7) follow in subsequent stages.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .detect import InputFormat, Observer, Progress, refused
-from .error import U64_MAX, unsupported
+from .error import U64_MAX, invalid, unsupported
 from .hnc8.appinfo import ApplicationInfoReport
 from .hnc8.compose import (
     CompletePagesVisitor,
@@ -27,7 +27,9 @@ from .iosrc import (
     RangedSource,
 )
 from .jbig2 import TextHeaderPolicy
+from .kdh import convert_kdh
 from .limits import Limits
+from .pdf import TtknResponse, convert_ttkn, copy_pdf_range, pdf_range
 
 
 @dataclass(frozen=True)
@@ -71,14 +73,67 @@ def convert(
     cancellation: Progress | Cancellation = NEVER_CANCEL,
     options: ConvertOptions | None = None,
 ) -> ConversionReport:
-    """Convert `source` to a PDF 1.7 stream written to `sink`."""
+    """Convert `source` to a PDF stream written to `sink` (`operations/convert.rs:178-186`)."""
+    return _convert_inner(source, sink, options, None, limits, cancellation)
+
+
+def convert_with_ttkn_response(
+    source: RangedSource,
+    sink: ByteSink,
+    response: TtknResponse,
+    limits: Limits | None = None,
+    cancellation: Progress | Cancellation = NEVER_CANCEL,
+    options: ConvertOptions | None = None,
+) -> ConversionReport:
+    """Convert a measured TTKN encrypted PDF using an explicit server response.
+
+    Ported from `operations/convert.rs:192-201`. Never contacts any network
+    endpoint and never includes `response` in error messages.
+    """
+    return _convert_inner(source, sink, options, response, limits, cancellation)
+
+
+def _convert_inner(
+    source: RangedSource,
+    sink: ByteSink,
+    options: ConvertOptions | None,
+    response: TtknResponse | None,
+    limits: Limits | None,
+    cancellation: Progress | Cancellation,
+) -> ConversionReport:
     resolved_limits = Limits() if limits is None else limits
     resolved_options = ConvertOptions() if options is None else options
-    resolved_limits.validate()
 
     observer = Observer(cancellation)
     tracked = observer.track(source)
     detection = observer.resolve(tracked, resolved_options.format, resolved_limits)
+
+    if response is not None and detection.format is not InputFormat.PDF:
+        raise invalid("TTKN response requires a PDF input")
+
+    if detection.format is InputFormat.PDF:
+        span = pdf_range(tracked.size(), detection.header_offset)
+        if response is not None:
+            summary = convert_ttkn(tracked, sink, span, response, resolved_limits, observer)
+        else:
+            summary = copy_pdf_range(tracked, sink, span, resolved_limits, observer)
+        return ConversionReport(
+            format=InputFormat.PDF,
+            input_bytes_read=min(U64_MAX, detection.bytes_read + summary.input_bytes_read),
+            output_bytes_written=summary.output_bytes_written,
+            pages_converted=summary.pages_converted,
+            bookmarks_written=summary.bookmarks_written,
+        )
+
+    if detection.format is InputFormat.KDH:
+        summary = convert_kdh(tracked, sink, resolved_limits, observer)
+        return ConversionReport(
+            format=InputFormat.KDH,
+            input_bytes_read=min(U64_MAX, detection.bytes_read + summary.input_bytes_read),
+            output_bytes_written=summary.output_bytes_written,
+            pages_converted=summary.pages_converted,
+            bookmarks_written=summary.bookmarks_written,
+        )
 
     if detection.format in (InputFormat.HN, InputFormat.C8):
         # Match `compose/route.rs:105-119`: without caller fonts (Stage 7), route
@@ -123,4 +178,5 @@ __all__ = [
     "ConvertOptions",
     "ImageCounts",
     "convert",
+    "convert_with_ttkn_response",
 ]

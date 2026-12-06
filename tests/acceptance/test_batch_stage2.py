@@ -62,21 +62,21 @@ def test_stage2_56_samples_inspect_unsupported_and_persist_across_restart(
 
         stats = engine.stats()
         assert stats.total == 56
-        # Stage 3: the 27 HN/C8 samples are convertible and wait for "start";
-        # the 29 CAJ/KDH/PDF/TEB samples are recognized but unsupported.
-        assert stats.unsupported == 29
-        assert stats.waiting == 27
+        # Stage 5: 32 samples (27 HN/C8 + 2 PDF + 3 KDH) are convertible and wait for "start";
+        # the 24 CAJ/TEB samples are recognized but unsupported.
+        assert stats.unsupported == 24
+        assert stats.waiting == 32
         assert stats.failed == 0
         assert stats.active == 0
 
         jobs_by_name = {job.source_name: job for job in engine.list_jobs()}
-        hn_c8_count = 0
+        convertible_count = 0
         other_count = 0
         for sample in samples:
             job = jobs_by_name[sample.id]
             assert job.format == sample.detected_type, sample.id
-            if sample.detected_type in ("HN", "C8"):
-                hn_c8_count += 1
+            if sample.detected_type in ("HN", "C8", "PDF", "KDH"):
+                convertible_count += 1
                 assert job.status is JobStatus.QUEUED, sample.id
                 assert job.page_count == sample.page_count, sample.id
                 assert job.display_pages == str(sample.page_count)
@@ -88,7 +88,7 @@ def test_stage2_56_samples_inspect_unsupported_and_persist_across_restart(
                 assert job.status.label_zh() == "暂不支持"
                 assert job.page_count is None, sample.id
                 assert job.display_pages == "未知"
-        assert (hn_c8_count, other_count) == (27, 29)
+        assert (convertible_count, other_count) == (32, 24)
 
     # Close and reopen: full state and settings persist from SQLite
     with BatchEngine(data_dir) as reopened:
@@ -96,7 +96,7 @@ def test_stage2_56_samples_inspect_unsupported_and_persist_across_restart(
         restored = reopened.list_jobs()
         assert len(restored) == 56
         counts = collections.Counter(j.status for j in restored)
-        assert counts == {JobStatus.UNSUPPORTED: 29, JobStatus.QUEUED: 27}
+        assert counts == {JobStatus.UNSUPPORTED: 24, JobStatus.QUEUED: 32}
         formats = collections.Counter(j.format for j in restored)
         assert formats == {
             "HN": 22,

@@ -11,17 +11,13 @@ Ported from caj2pdf-rust (MIT licence): `crates/caj2pdf-core/src/operations/insp
 
 The family is detected unless `InspectOptions.format` names it, and is reported
 to `Progress.format`; an empty or unrecognized input is refused with
-"unsupported input format".  This build reads HN and C8 with the ported
-container reader and has no reader for PDF, CAJ or KDH: such an input reports
-its format and `None` for every count the missing reader would give, whereas
-the reference, which has those readers, reports their page and outline counts.
-This build converts image-based HN and C8 documents: `CONVERTIBLE_FORMATS`
-contains `HN` and `C8`, so `conversion_supported` is `true` for them (text
-report: "experimental") and `false` with an `unsupported_reason` for `PDF`,
-`CAJ`, `KDH`, `NH`, `TEB`, and `CAA` until subsequent stages land.
-`read_outline` and `index_pdf`, which serve the bookmark import of the
-reference command line, are not ported yet: they need the CAJ metadata reader
-and the PDF index.
+"unsupported input format".  This build reads PDF, KDH, HN and C8 with the
+ported readers and has no reader yet for CAJ (Stage 6): CAJ, NH, TEB and CAA
+report their format and `None` for every count.  `CONVERTIBLE_FORMATS` contains
+`PDF`, `KDH`, `HN` and `C8`, so `conversion_supported` is `true` for them (text
+report: `"supported"` for PDF/KDH, `"experimental"` for HN/C8) and `false` with
+an `unsupported_reason` for `CAJ`, `NH`, `TEB`, and `CAA`.  `index_pdf` is
+ported; `read_outline` joins with the CAJ metadata reader in Stage 6.
 
 Rust writes a report to a `Write` sink and returns `io::Result`; here a report
 is written as UTF-8 to a `ByteSink` and the sink's `OSError` propagates for
@@ -38,7 +34,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from .bookmarks import Bookmark, BookmarkVisitor, Collected, CountingVisitor, page_number
-from .detect import Detection, InputFormat, Observer, Progress
+from .detect import Detection, InputFormat, Observer, Progress, refused
 from .error import (
     U64_MAX,
     Caj2pdfError,
@@ -74,7 +70,10 @@ from .iosrc import (
     RangedSource,
     read_exact_at,
 )
+from .kdh import HEADER_SIGNATURE as KDH_HEADER_SIGNATURE
+from .kdh import KdhPdfSource
 from .limits import Limits
+from .pdf import PdfIndex, pdf_range
 
 __all__ = [
     "CONVERTIBLE_FORMATS",
@@ -96,6 +95,7 @@ __all__ = [
     "Structure",
     "application_info_report",
     "conversion_supported",
+    "index_pdf",
     "inspect",
     "inspect_pages",
     "page_error",
@@ -111,16 +111,15 @@ __all__ = [
 SCHEMA_VERSION = 1
 """Version of the JSON report (report.rs:15)."""
 
-KDH_HEADER_SIGNATURE = b"KDH 2.00 Copyright(C) 2000 CAJCD"
-"""The supported KDH wrapper signature, 32 bytes (kdh.rs:16)."""
-
 MAX_OUTLINE_DEPTH = 64
 """The initial validated HN-A outline depth (inspect.rs:199, 203)."""
 
-CONVERTIBLE_FORMATS: frozenset[InputFormat] = frozenset({InputFormat.HN, InputFormat.C8})
+CONVERTIBLE_FORMATS: frozenset[InputFormat] = frozenset(
+    {InputFormat.PDF, InputFormat.KDH, InputFormat.HN, InputFormat.C8}
+)
 """The families this build can convert to PDF.
 
-Stage 3 implements image-based HN and C8 conversion (`Conversion: experimental`).
+Supports PDF pass-through/TTKN, KDH decoding, and image-based HN/C8 composition.
 `conversion_supported`, `unsupported_reason` and the `Conversion:` line all
 follow this set, so the report never claims a route this build lacks.
 """
@@ -212,25 +211,15 @@ class DocumentInfo:
 
 
 def conversion_supported(format: InputFormat) -> bool:
-    """Whether this build has a conversion route for `format`.
-
-    The reference reports `InputFormat::is_convertible()`: true for PDF, CAJ,
-    KDH, HN and C8.  Here the answer is membership in `CONVERTIBLE_FORMATS`,
-    which is empty while no conversion is ported, so that no family claims a
-    route this build lacks.
-    """
+    """Whether this build has a conversion route for `format` (`CONVERTIBLE_FORMATS`)."""
     return format in CONVERTIBLE_FORMATS
 
 
 def unsupported_reason(format: InputFormat) -> str | None:
     """Why this version does not convert a recognized format (document.rs:22-28).
 
-    Detection alone does not establish encryption, damage or recoverability.
-    The reference converts most families and gives TEB "not-implemented" and
-    CAA "target-descriptor".  This build converts nothing, so every family
-    outside `CONVERTIBLE_FORMATS` gets "not-implemented", CAA keeps the reason
-    that describes its input rather than this build, and the field is absent
-    only for a family the set lists.
+    Returns `"target-descriptor"` for CAA, `"not-implemented"` for any other
+    family outside `CONVERTIBLE_FORMATS`, and `None` for convertible families.
     """
     if format is InputFormat.CAA:
         return "target-descriptor"
@@ -277,21 +266,50 @@ def _read_info(
 ) -> DocumentInfo:
     """Fill a summary for the detected family (inspect.rs:122-169).
 
-    PDF, CAJ and KDH have no reader in this build: their counts stay `None`.
-    For KDH with `options.structure` the leading signature is read and
-    reported, as the reference does, so that a different wrapper can be
-    diagnosed.
+    PDF, KDH, HN and C8 are read and validated; CAJ joins in Stage 6, while NH,
+    TEB and CAA report only their family.
     """
     info = DocumentInfo.unknown(detection.format)
-    if detection.format is InputFormat.KDH and options.structure:
-        # A different signature is reported instead of an error, so that it
-        # can be diagnosed.
-        length = min(source.size(), len(KDH_HEADER_SIGNATURE))
-        signature = read_exact_at(source, 0, length, limits, observer)
-        info.structure = KdhStructure(signature, signature == KDH_HEADER_SIGNATURE)
+    if detection.format is InputFormat.PDF:
+        span = pdf_range(source.size(), detection.header_offset)
+        index = PdfIndex.open(source, span, limits, observer)
+        info.page_count = len(index.pages)
+        info.has_outline = index.has_outlines
+    elif detection.format is InputFormat.KDH:
+        if options.structure:
+            # A different signature is reported instead of an error, so that it
+            # can be diagnosed.
+            length = min(source.size(), len(KDH_HEADER_SIGNATURE))
+            signature = read_exact_at(source, 0, length, limits, observer)
+            supported = signature == KDH_HEADER_SIGNATURE
+            info.structure = KdhStructure(signature, supported)
+            if not supported:
+                return info
+        decoded = KdhPdfSource.open(source, limits, observer)
+        index = PdfIndex.open(decoded, pdf_range(decoded.size(), 0), limits, observer)
+        info.page_count = len(index.pages)
+        info.has_outline = index.has_outlines
     elif detection.format in (InputFormat.HN, InputFormat.C8):
         _inspect_hnc8(source, info, options, limits, observer)
     return info
+
+
+def index_pdf(
+    source: RangedSource,
+    limits: Limits,
+    cancellation: Progress | Cancellation = NEVER_CANCEL,
+) -> PdfIndex:
+    """Index a PDF (whose `%PDF-` header may follow leading bytes) for outline append.
+
+    Ported from `inspect.rs:361-376`. Refuses any non-PDF family via `refused()`.
+    """
+    observer = Observer(cancellation)
+    tracked = observer.track(source)
+    detection = observer.resolve(tracked, None, limits)
+    if detection.format is InputFormat.PDF:
+        span = pdf_range(tracked.size(), detection.header_offset)
+        return PdfIndex.open(tracked, span, limits, observer)
+    raise refused()
 
 
 def _inspect_hnc8(
