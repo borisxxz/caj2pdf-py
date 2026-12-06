@@ -9,19 +9,21 @@
 
 ## 转换文档（convert 命令）
 
-`uv run python -m caj2pdf_py convert INPUT -o OUTPUT [--no-bookmarks] [--ttkn-response-file FILE] [-f|--force]` 将受支持的文档流式转换为 PDF（`INPUT` 为 `-` 时从标准输入读取）。
+`uv run python -m caj2pdf_py convert INPUT -o OUTPUT [--no-bookmarks] [--allow-damaged] [--ttkn-response-file FILE] [-f|--force]` 将受支持的文档流式转换为 PDF（`INPUT` 为 `-` 时从标准输入读取）。
 
 - `-o, --output FILE`：目标 PDF 路径（先写入同目录 `.caj2pdf.tmp` 临时文件，`fsync` 并复检同文件保护后原子重命名）。
 - `--no-bookmarks`：不写入书签目录（同时消除 C8/HN-B 未验证书签警告）。
+- `--allow-damaged`：遇到无法无损修复的损坏 CAJ 页面时，以保留页尺寸/旋转的空白页替代并继续输出；若替换了至少一页，向标准错误逐页输出告警并以退出码 **`3`** 结束（默认关闭，严格模式报错且不写出目标文件）。
 - `--ttkn-response-file FILE`：从指定文件读取区分大小写的 32 位十六进制 ASCII TTKN 响应串，用于解密已测量的 TTKN 加密 PDF（不访问网络；拒绝 `-` 与空路径；响应内容不会出现在错误信息中；同步保护该文件不被 `--output` 覆盖）。
 - `-f, --force`：允许覆盖已存在的输出文件（默认拒绝覆盖，含悬空符号链接；即使指定 `--force` 也拒绝覆盖与输入或响应文件相同的文件）。
 
-当前阶段（阶段 5）支持：
+当前阶段（阶段 6）支持：
+- **CAJ（`CAJ\0`）文档**：页表与 308 字节 GB18030 目录严格校验、无头 PDF 片段流式扫描与经典 xref 重建、缺失 `/Pages` 树合成（无 `/MediaBox` 时对齐 CAJViewer 使用 Letter `[0 0 612 792]` 兜底）、全部已测量无损损坏修复（`epilogue`、`empty_form`、`orphan`、`catalog_recovery`、`pattern_matrix`、`source_path`、`stream_substitution`、`link_repair` 及跨行前缀/间接 `/Length` 重试），以及 `--allow-damaged` 空白页兜底。
 - **PDF 文档**：结构校验、纯净 PDF 逐字节原样复制、尾部 `WebFastLoad*` 元数据剥离、已测量重复 `/MediaBox` / `stream\r` / 孤立间隙 / 过期 `/Parent` / 目录链表 / 等价透明度资源 / 嵌套空 Form 增量修复，以及基于显式响应串的 **TTKN 加密 PDF** 流式解密。
 - **KDH 文档**：头部签名与版本校验、偏移 `254` 起 6 字节循环异或（`FZHMEI`）按需解码、有界 `startxref`/`%%EOF` 定位与完整 PDF 校验修复。
 - **全部图像型 HN（HN-A）与 C8 文档**：含 Type-0 JBIG1 黑白图像、Type-1/Type-2 JPEG 图像、Type-3 JBIG2 图像、HN-A 书签导入与 C8 `CNKI_DOI`/`CNKI_URL` 元数据。
 
-CAJ（阶段 6）及 C8/HN-B 原生文字页（阶段 7）将在后续阶段陆续接入。
+C8/HN-B 原生文字页与 C8 URI 链接（阶段 7）及 Windows 打包（阶段 8）将在后续阶段陆续完成。
 
 ## 图形界面与批处理（gui / web 命令）
 
@@ -37,16 +39,16 @@ CAJ（阶段 6）及 C8/HN-B 原生文字页（阶段 7）将在后续阶段陆�
 `INPUT` 是文件路径，`-` 表示从标准输入读取。
 
 - `--json`：输出一个紧凑的 JSON 对象（`schema_version` 为 1），字段顺序固定，适合脚本处理；未知的值用 `null` 表示。
-- `--bookmarks`：列出 HN-A 文档书签的层级和目标页码；其他格式报告为无法列出。不加这个选项时只统计 HN-A 文档的书签数量。
+- `--bookmarks`：列出 CAJ 与 HN-A 文档书签的层级和目标页码；其他格式报告为无法列出。不加这个选项时只统计书签数量。
 - `--pages`：附加结构报告，用来诊断无法转换的文档。对 HN/C8 文档给出页面索引的布局和每页的文本跨度、
   图像记录（只有类型和位置，不含图像内容）与文本框架；对 KDH 文档给出开头的签名；其他格式报告为不可用。
   它不包含文档文字、标题或像素。
 
-当前版本支持 `PDF`、`KDH` 及图像型 `HN`/`C8` 文档的转换：`PDF` 与 `KDH` 的 `conversion_supported` 为 `true`、文本报告显示 `Conversion: supported`；`HN` 与 `C8` 的 `conversion_supported` 为 `true`、文本报告显示 `Conversion: experimental`（均不含 `unsupported_reason`）；其余格式（`CAJ`、`NH`、`TEB`、`CAA`）的 `conversion_supported` 仍为 `false`、`Conversion:` 显示 `not supported`，并带 `unsupported_reason`（CAA 为 `target-descriptor`，其余为 `not-implemented`）。
+当前版本支持 `PDF`、`CAJ`、`KDH` 及图像型 `HN`/`C8` 文档的转换：`PDF`、`CAJ` 与 `KDH` 的 `conversion_supported` 为 `true`、文本报告显示 `Conversion: supported`；`HN` 与 `C8` 的 `conversion_supported` 为 `true`、文本报告显示 `Conversion: experimental`（均不含 `unsupported_reason`）；其余格式（`NH`、`TEB`、`CAA`）的 `conversion_supported` 仍为 `false`、`Conversion:` 显示 `not supported`，并带 `unsupported_reason`（CAA 为 `target-descriptor`，其余为 `not-implemented`）。
 
-PDF 与 KDH 文档会通过 `PdfIndex` 索引并校验结构，报告 `page_count` 和 `has_outline`（不列出书签条目；KDH 在 `--pages` 下若签名不受支持则直接报告签名而不报错）。HN 和 C8 文档会读取容器结构，因此能报告变体、页数和每页的图像记录位置；但只有 HN-A 文档的目录会被读取和校验。C8 和 HN-B 文档的目录不读取，它们的 `has_outline`、`bookmark_count` 和 `bookmarks` 报告为 `null`（未知），而不是“没有目录”。CAJ、NH、TEB、CAA 仅报告格式，页数和目录报告为未知（`null`）。
+CAJ 文档读取并严格校验页表与 308 字节 GB18030 目录，报告 `page_count`、`has_outline`、`bookmark_count` 及（启用 `--bookmarks` 时）完整书签树。PDF 与 KDH 文档会通过 `PdfIndex` 索引并校验结构，报告 `page_count` 和 `has_outline`（不列出书签条目；KDH 在 `--pages` 下若签名不受支持则直接报告签名而不报错）。HN 和 C8 文档会读取容器结构，因此能报告变体、页数和每页的图像记录位置；但只有 HN-A 文档的目录会被读取和校验。C8 和 HN-B 文档的目录不读取，它们的 `has_outline`、`bookmark_count` 和 `bookmarks` 报告为 `null`（未知），而不是“没有目录”。NH、TEB、CAA 仅报告格式，页数和目录报告为未知（`null`）。
 
-退出码：0 表示成功（包括 `--help` 和 `--version`），1 表示读取失败、文件损坏或无法识别，2 表示参数错误。
+退出码：0 表示成功（包括 `--help` 和 `--version`），3 表示 `--allow-damaged` 替换了至少一个损坏 CAJ 页，1 表示读取失败、文件损坏或无法识别，2 表示参数错误。
 错误信息写入标准错误，格式为 `caj2pdf: error: ...`。
 报告以 UTF-8 字节写入标准输出，重定向到文件时不依赖控制台的代码页。
 

@@ -1,15 +1,17 @@
 """Top-level document conversion entrypoint (`operations/convert.rs`).
 
 Ported from caj2pdf-rust `crates/caj2pdf-core/src/operations/convert.rs` (MIT licence).
-Supports PDF pass-through & TTKN decryption, KDH decoding, and HN/C8 image-based
-composition (Type-0 JBIG1, Type-1/Type-2 JPEG, and Type-3 JBIG2). CAJ (Stage 6)
-and native C8/HN-B text pages (Stage 7) follow in subsequent stages.
+Supports PDF pass-through & TTKN decryption, CAJ reconstruction (including
+`--allow-damaged` blank-page substitution), KDH decoding, and HN/C8 image-based
+composition (Type-0 JBIG1, Type-1/Type-2 JPEG, and Type-3 JBIG2). Native C8/HN-B
+text pages (Stage 7) follow in the next stage.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .caj import convert_caj
 from .detect import InputFormat, Observer, Progress, refused
 from .error import U64_MAX, invalid, unsupported
 from .hnc8.appinfo import ApplicationInfoReport
@@ -30,6 +32,7 @@ from .jbig2 import TextHeaderPolicy
 from .kdh import convert_kdh
 from .limits import Limits
 from .pdf import TtknResponse, convert_ttkn, copy_pdf_range, pdf_range
+from .pdf.types import OmittedPage
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,7 @@ class ConvertOptions:
 
     format: InputFormat | None = None
     include_bookmarks: bool = True
+    allow_damaged: bool = False
     text_header_policy: TextHeaderPolicy = TextHeaderPolicy.HNC8_UNUSED_REFINEMENT_TEMPLATE
 
 
@@ -61,6 +65,7 @@ class ConversionReport:
     pages_converted: int = 0
     substituted_glyphs: int = 0
     bookmarks_written: int = 0
+    omitted_pages: list[OmittedPage] = field(default_factory=list)
     images: ImageCounts = field(default_factory=ImageCounts)
     outline: OutlineReport = field(default_factory=OutlineReport)
     application_info: ApplicationInfoReport = field(default_factory=ApplicationInfoReport)
@@ -125,6 +130,24 @@ def _convert_inner(
             bookmarks_written=summary.bookmarks_written,
         )
 
+    if detection.format is InputFormat.CAJ:
+        caj_summary = convert_caj(
+            tracked,
+            sink,
+            resolved_limits,
+            observer,
+            include_bookmarks=resolved_options.include_bookmarks,
+            allow_damaged=resolved_options.allow_damaged,
+        )
+        return ConversionReport(
+            format=InputFormat.CAJ,
+            input_bytes_read=min(U64_MAX, detection.bytes_read + caj_summary.input_bytes_read),
+            output_bytes_written=caj_summary.output_bytes_written,
+            pages_converted=caj_summary.pages_converted,
+            bookmarks_written=caj_summary.bookmarks_written,
+            omitted_pages=caj_summary.omitted_pages,
+        )
+
     if detection.format is InputFormat.KDH:
         summary = convert_kdh(tracked, sink, resolved_limits, observer)
         return ConversionReport(
@@ -177,6 +200,7 @@ __all__ = [
     "ConversionReport",
     "ConvertOptions",
     "ImageCounts",
+    "OmittedPage",
     "convert",
     "convert_with_ttkn_response",
 ]

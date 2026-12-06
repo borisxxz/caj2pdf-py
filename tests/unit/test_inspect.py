@@ -350,7 +350,6 @@ def test_families_without_page_records_skip_the_page_report() -> None:
 @pytest.mark.parametrize(
     ("data", "format", "reason"),
     [
-        (b"CAJ\0" + bytes(64), InputFormat.CAJ, "not-implemented"),
         (b"TEB" + bytes(64), InputFormat.TEB, "not-implemented"),
         (CAA_DESCRIPTOR, InputFormat.CAA, "target-descriptor"),
     ],
@@ -358,7 +357,7 @@ def test_families_without_page_records_skip_the_page_report() -> None:
 def test_families_without_readers_report_unknown_counts(
     data: bytes, format: InputFormat, reason: str
 ) -> None:
-    """CAJ, TEB and CAA have no metadata reader yet: the family is reported and
+    """TEB and CAA have no metadata reader: the family is reported and
     every count stays unknown, never guessed."""
     info = inspect(BytesSource(data), Limits(), options=InspectOptions(structure=True))
     assert info.format is format
@@ -384,10 +383,12 @@ def test_families_without_readers_report_unknown_counts(
     assert info.input_bytes_read > 0
 
 
-def test_this_build_converts_pdf_kdh_hn_and_c8_and_says_so() -> None:
-    """Stage 5 converts PDF, KDH (`supported`) and HN/C8 (`experimental`).
+def test_this_build_converts_pdf_caj_kdh_hn_and_c8_and_says_so() -> None:
+    """Stage 6 converts PDF, CAJ, KDH (`supported`) and HN/C8 (`experimental`).
     Every other family stays unsupported; CAA keeps `target-descriptor`."""
-    expected_set = frozenset({InputFormat.PDF, InputFormat.KDH, InputFormat.HN, InputFormat.C8})
+    expected_set = frozenset(
+        {InputFormat.PDF, InputFormat.CAJ, InputFormat.KDH, InputFormat.HN, InputFormat.C8}
+    )
     assert CONVERTIBLE_FORMATS == expected_set
     for format in InputFormat:
         convertible = format in expected_set
@@ -665,35 +666,29 @@ def test_json_strings_escape_quotes_backslashes_and_controls() -> None:
 def test_json_report_nests_bookmarks_by_depth() -> None:
     info = caj_inspection()
     head = (
-        '{"schema_version":1,"format":"CAJ","variant":null,"conversion_supported":false,'
+        '{"schema_version":1,"format":"CAJ","variant":null,"conversion_supported":true,'
         '"page_count":3,"has_outline":true,"bookmark_count":6'
     )
-    assert render(True, info, False) == (
-        head + ',"outline_warnings":0,"unsupported_reason":"not-implemented"}\n'
-    )
+    assert render(True, info, False) == head + ',"outline_warnings":0}\n'
     tree = (
         '[{"title":"One","page":1,"children":[{"title":"One.A","page":2,"children":['
         '{"title":"One.A.i","page":2,"children":[]}]}]},'
         '{"title":"Two \\"q\\"\\u001b","page":3,"children":['
         '{"title":"Two.A","page":3,"children":[]},{"title":"Two.B","page":3,"children":[]}]}]'
     )
-    assert render(True, info, True) == head + (
-        f',"bookmarks":{tree},"outline_warnings":0,"unsupported_reason":"not-implemented"}}\n'
-    )
+    assert render(True, info, True) == head + f',"bookmarks":{tree},"outline_warnings":0}}\n'
 
 
 def test_json_tree_clamps_a_skipped_parent_and_handles_empty_outlines() -> None:
     info = caj_inspection()
     info.bookmarks = [bookmark(2, "Deep", 0)]
     assert render(True, info, True).endswith(
-        '[{"title":"Deep","page":1,"children":[]}],"outline_warnings":0,'
-        '"unsupported_reason":"not-implemented"}\n'
+        '[{"title":"Deep","page":1,"children":[]}],"outline_warnings":0}\n'
     )
     info.bookmarks = []
     info.has_outline = False
     assert render(True, info, True).endswith(
-        '"bookmark_count":0,"bookmarks":[],"outline_warnings":0,'
-        '"unsupported_reason":"not-implemented"}\n'
+        '"bookmark_count":0,"bookmarks":[],"outline_warnings":0}\n'
     )
 
 
@@ -708,7 +703,7 @@ def test_json_report_uses_null_for_unknown_fields() -> None:
 
 def test_text_report_lists_an_indented_outline() -> None:
     info = caj_inspection()
-    head = "Format: CAJ\nConversion: not supported\nPages: 3\nOutline: yes\nBookmarks: 6\n"
+    head = "Format: CAJ\nConversion: supported\nPages: 3\nOutline: yes\nBookmarks: 6\n"
     assert render(False, info, False) == head
     assert render(False, info, True) == (
         head
@@ -761,9 +756,7 @@ def test_outline_warnings_list_bounded_locations_then_a_summary() -> None:
     assert lines[16] == "caj2pdf: warning: 2 more HN-A bookmark defects were not listed"
     report = caj_inspection()
     report.outline = info.outline
-    assert render(True, report, False).endswith(
-        ',"outline_warnings":18,"unsupported_reason":"not-implemented"}\n'
-    )
+    assert render(True, report, False).endswith(',"outline_warnings":18}\n')
     assert render(False, report, False).endswith("Bookmarks: 6\nOutline warnings: 18\n")
     text = "\n".join(lines) + "\n"
     for remaining in range(len(text)):

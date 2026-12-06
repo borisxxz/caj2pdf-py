@@ -6,7 +6,8 @@ licence).  This build converts image-based HN and C8 documents (`convert`),
 inspects recognized document metadata (`inspect`), and launches the desktop
 (`gui`) or browser (`web`) NiceGUI batch workspace.
 
-Exit status: 0 on success (and for `--help` and `--version`), 1 for an I/O
+Exit status: 0 on success (and for `--help` and `--version`), 3 when
+`--allow-damaged` replaced one or more CAJ pages with blanks, 1 for an I/O
 failure, an unsupported/malformed/unrecognized input, or a failed standard
 output, 2 for invalid arguments.  Diagnostics go to standard error as
 `caj2pdf: error: MESSAGE`; inspect reports are written as UTF-8 bytes to
@@ -50,6 +51,7 @@ from .core.pdf import TtknResponse
 __all__ = [
     "EXIT_CANCELLED",
     "EXIT_FAILURE",
+    "EXIT_PARTIAL",
     "EXIT_SUCCESS",
     "EXIT_USAGE",
     "ConvertCommand",
@@ -70,6 +72,8 @@ PROGRAM = "caj2pdf"
 EXIT_SUCCESS = 0
 EXIT_FAILURE = 1
 EXIT_USAGE = 2
+EXIT_PARTIAL = 3
+"""Exit status when `--allow-damaged` replaces one or more CAJ pages with blanks."""
 EXIT_CANCELLED = 130
 """The status of a repeated termination signal (signals.rs:92-100)."""
 
@@ -77,8 +81,8 @@ COPY_CHUNK = 64 * 1024
 """Bytes read from standard input at a time while spooling it (files.rs:21)."""
 
 TOP_USAGE = (
-    "usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force]"
-    " [--ttkn-response-file FILE]\n"
+    "usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [--allow-damaged]"
+    " [-f|--force] [--ttkn-response-file FILE]\n"
     "       caj2pdf inspect INPUT [--json] [--bookmarks] [--pages]\n"
     "       caj2pdf gui [--data-dir DIR]\n"
     "       caj2pdf web [--host HOST] [--port PORT] [--no-open] [--data-dir DIR] [--password PWD]"
@@ -86,16 +90,18 @@ TOP_USAGE = (
 
 ABOUT = """Convert and inspect CNKI CAJ-family documents via CLI, desktop window or web UI.
 
-This build converts PDF (including measured TTKN response-auth files), KDH, and
-image-based HN and C8 documents to PDF, recognizes CAJ, KDH, PDF, HN, C8, NH,
-TEB and CAA inputs, and reads the metadata of PDF, KDH, HN and C8 documents and
-the outline of HN-A documents.
+This build converts PDF (including measured TTKN response-auth files), CAJ, KDH,
+and image-based HN and C8 documents to PDF, recognizes CAJ, KDH, PDF, HN, C8,
+NH, TEB and CAA inputs, and reads the metadata of PDF, CAJ, KDH, HN and C8
+documents and the outline of CAJ and HN-A documents.
 
-Exit status: 0 on success, 2 for invalid arguments, 1 for other failures."""
+Exit status: 0 on success, 3 when --allow-damaged replaces pages,
+2 for invalid arguments, 1 for other failures."""
 
 CONVERT_HELP = """Convert a supported document to PDF
 
-Usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force] [--ttkn-response-file FILE]
+Usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [--allow-damaged]
+                       [-f|--force] [--ttkn-response-file FILE]
 
 Arguments:
   INPUT   Source document (- for standard input)
@@ -103,6 +109,7 @@ Arguments:
 Options:
   -o, --output FILE               Output PDF path
       --no-bookmarks              Omit document bookmarks
+      --allow-damaged             Replace damaged CAJ pages with blanks; exit 3 if any
       --ttkn-response-file FILE   Read case-sensitive 32-hex TTKN response from FILE
   -f, --force                     Overwrite an existing output file
   -h, --help                      Print help
@@ -177,11 +184,12 @@ class InspectCommand:
 
 @dataclass(frozen=True)
 class ConvertCommand:
-    """`caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [-f|--force]`."""
+    """`caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [--allow-damaged] [-f|--force]`."""
 
     input: str
     output: str
     bookmarks: bool = True
+    allow_damaged: bool = False
     force: bool = False
     ttkn_response_file: str | None = None
 
@@ -252,6 +260,7 @@ def _parse_convert(args: Sequence[str]) -> Command:
     source: str | None = None
     output: str | None = None
     bookmarks = True
+    allow_damaged = False
     force = False
     ttkn_response_file: str | None = None
     positional_only = False
@@ -278,6 +287,11 @@ def _parse_convert(args: Sequence[str]) -> Command:
             if name == "--no-bookmarks":
                 _refuse_attached_value(name, assigned, value)
                 bookmarks = False
+                index += 1
+                continue
+            if name == "--allow-damaged":
+                _refuse_attached_value(name, assigned, value)
+                allow_damaged = True
                 index += 1
                 continue
             if name == "--ttkn-response-file":
@@ -313,6 +327,7 @@ def _parse_convert(args: Sequence[str]) -> Command:
         input=source,
         output=output,
         bookmarks=bookmarks,
+        allow_damaged=allow_damaged,
         force=force,
         ttkn_response_file=ttkn_response_file,
     )
@@ -774,7 +789,10 @@ def _run_convert(
         except Caj2pdfError as error:
             return _diagnose(stderr, f"cannot convert {name}: {error}", EXIT_FAILURE)
         with open(tmp_path, "wb") as out_file:
-            opts = ConvertOptions(include_bookmarks=command.bookmarks)
+            opts = ConvertOptions(
+                include_bookmarks=command.bookmarks,
+                allow_damaged=command.allow_damaged,
+            )
             if ttkn_response is not None:
                 report = convert_with_ttkn_response(
                     source, out_file, ttkn_response, limits, progress, opts
@@ -801,7 +819,16 @@ def _run_convert(
             write_warnings(stderr, info_for_warnings)
         except (OSError, ValueError):
             pass
-        return EXIT_SUCCESS
+        for omitted in report.omitted_pages:
+            line = (
+                f"{PROGRAM}: warning: page {omitted.page_index + 1} replaced with a "
+                f"blank page (damaged input at byte {omitted.offset})\n"
+            )
+            try:
+                _write_all(stderr, line.encode("utf-8"))
+            except (OSError, ValueError):
+                pass
+        return EXIT_PARTIAL if report.omitted_pages else EXIT_SUCCESS
     except Caj2pdfError as error:
         tmp_path.unlink(missing_ok=True)
         empty = False

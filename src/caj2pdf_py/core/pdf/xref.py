@@ -96,7 +96,6 @@ def write_xref(
     check_classic_pdf_bytes(start)
 
     # Validate sorted unique object numbers < trailer.size
-    by_number: dict[int, tuple[PdfRef, int]] = {}
     prev_num = 0
     for ref, offset in entries:
         if ref.number == 0:
@@ -107,28 +106,34 @@ def write_xref(
             raise invalid("PDF xref entries must be strictly sorted by object number")
         if offset < 0:
             raise invalid("PDF object offset must be nonnegative")
-        by_number[ref.number] = (ref, offset)
         prev_num = ref.number
 
     if dense:
         write_fn(f"xref\n0 {trailer.size}\n".encode("ascii"))
-        # Compute free-list next pointers in reverse (`xref.rs:160-204`).
-        free_next: dict[int, int] = {}
-        next_free = 0
-        for number in range(trailer.size - 1, -1, -1):
-            if number == 0 or number not in by_number:
-                free_next[number] = next_free
-                next_free = number
-
+        # Stream forward in O(1) memory (`xref.rs:48-66, 152-175`), flushing every
+        # 200 rows so output-size limits and cancellation apply immediately even on
+        # sparse object tables.
+        used_idx = 0
+        total_entries = len(entries)
         batch = bytearray()
         count_in_batch = 0
         for number in range(trailer.size):
-            if number != 0 and number in by_number:
-                ref, offset = by_number[number]
+            if number != 0 and used_idx < total_entries and entries[used_idx][0].number == number:
+                ref, offset = entries[used_idx]
+                used_idx += 1
                 batch.extend(in_use_row(offset, ref.generation))
             else:
                 gen = 65535 if number == 0 else 0
-                batch.extend(xref_row(free_next[number], gen, "f"))
+                cand = number + 1
+                probe = used_idx
+                while cand < trailer.size and probe < total_entries:
+                    if entries[probe][0].number == cand:
+                        probe += 1
+                        cand += 1
+                    else:
+                        break
+                nxt = cand if cand < trailer.size else 0
+                batch.extend(xref_row(nxt, gen, "f"))
             count_in_batch += 1
             if count_in_batch == ROWS_PER_WRITE:
                 write_fn(bytes(batch))

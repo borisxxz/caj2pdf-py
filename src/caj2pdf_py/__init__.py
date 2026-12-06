@@ -1,15 +1,17 @@
 """caj2pdf-py: convert CNKI CAJ-family documents to PDF.
 
-Converts PDF (including measured TTKN response-auth files), KDH, and image-based
-HN and C8 documents to PDF (`convert`, `convert_with_ttkn_response`) and inspects
-bounded metadata (`inspect`, `index_pdf`).  The CLI (`python -m caj2pdf_py`)
-exposes `convert`, `inspect`, `gui`, and `web` subcommands.
+Converts PDF (including measured TTKN response-auth files), CAJ, KDH, and
+image-based HN and C8 documents to PDF (`convert`, `convert_with_ttkn_response`)
+and inspects bounded metadata (`inspect`, `index_pdf`, `read_outline`).  The CLI
+(`python -m caj2pdf_py`) exposes `convert`, `inspect`, `gui`, and `web`
+subcommands.
 """
 
 from .core.convert import (
     ConversionReport,
     ConvertOptions,
     ImageCounts,
+    OmittedPage,
     convert,
     convert_with_ttkn_response,
 )
@@ -24,6 +26,7 @@ from .core.inspect import (
     index_pdf,
     inspect,
     inspect_pages,
+    read_outline,
 )
 from .core.limits import Limits
 from .core.pdf import TtknResponse
@@ -38,6 +41,7 @@ __all__ = [
     "InputFormat",
     "InspectOptions",
     "Limits",
+    "OmittedPage",
     "PageVisitor",
     "Structure",
     "TtknResponse",
@@ -48,4 +52,5 @@ __all__ = [
     "index_pdf",
     "inspect",
     "inspect_pages",
+    "read_outline",
 ]

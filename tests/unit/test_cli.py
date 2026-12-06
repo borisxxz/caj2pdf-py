@@ -175,20 +175,29 @@ def test_help_and_version_exit_zero(capsys) -> None:
 
 
 def test_the_help_text_states_what_this_build_does(capsys) -> None:
-    """The top-level help states the Stage 5 scope: PDF, KDH, and image-based HN/C8
-    documents convert, and PDF/KDH/HN/C8 metadata is read."""
+    """The top-level help states the Stage 6 scope: PDF, CAJ, KDH, and image-based
+    HN/C8 documents convert, and PDF/CAJ/KDH/HN/C8 metadata is read."""
     assert main(["--help"]) == EXIT_SUCCESS
     # The help wraps its lines; compare it with the line breaks removed.
     out = " ".join(capsys.readouterr().out.split())
     assert "converts PDF" in out
-    assert "KDH, and image-based HN and C8 documents to PDF" in out
+    assert "CAJ, KDH, and image-based HN and C8 documents to PDF" in out
     assert (
-        "reads the metadata of PDF, KDH, HN and C8 documents and the outline of HN-A documents"
-        in out
+        "reads the metadata of PDF, CAJ, KDH, HN and C8 documents and the outline of CAJ and "
+        "HN-A documents" in out
     )
     assert "outlines of HN and C8" not in out
     assert "caj2pdf convert INPUT -o OUTPUT" in out
+    assert "--allow-damaged" in out
     assert "--ttkn-response-file FILE" in out
+
+
+def test_allow_damaged_flag_is_repeatable_and_rejects_value() -> None:
+    cmd = parse(["convert", "in.caj", "-o", "out.pdf", "--allow-damaged", "--allow-damaged"])
+    assert isinstance(cmd, ConvertCommand)
+    assert cmd.allow_damaged is True
+    with pytest.raises(UsageError):
+        parse(["convert", "in.caj", "-o", "out.pdf", "--allow-damaged=true"])
 
 
 def test_inspect_prints_text_and_json(tmp_path: Path, capsys, monkeypatch) -> None:

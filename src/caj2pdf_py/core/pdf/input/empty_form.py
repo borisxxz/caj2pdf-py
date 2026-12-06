@@ -1,9 +1,8 @@
 """Measured empty Form serialized inside an equivalent empty Form wrapper.
 
 Ported from caj2pdf-rust `crates/caj2pdf-core/src/pdf/input/empty_form.rs`
-(MIT licence).  This Stage 5 module ports the indexed PDF/KDH recovery path
-(`recover_indexed_empty_form`, L96-326); the CAJ fragment helper `candidate`
-joins in Stage 6.
+(MIT licence).  Covers both the CAJ fragment helper (`candidate`, L21-94) and
+the indexed PDF/KDH recovery path (`recover_indexed_empty_form`, L96-326).
 """
 
 from __future__ import annotations
@@ -25,6 +24,8 @@ from .parser import (
 )
 
 if TYPE_CHECKING:
+    from ..fragment import FragmentObject
+    from .fragment_scan import StreamFailure
     from .index import ObjectLocation, PdfIndex, Reader, XrefSlot
 
 _MAX_HEAD = 256
@@ -37,6 +38,78 @@ _NUMBER_CHARS = frozenset(b"0123456789+-.")
 class _Geometry:
     bbox: tuple[bytes, bytes, bytes, bytes]
     matrix: tuple[bytes, bytes, bytes, bytes, bytes, bytes]
+
+
+def candidate(
+    reader: Reader,
+    start: int,
+    stream: StreamFailure,
+) -> tuple[FragmentObject, int] | None:
+    """Recover an empty Form serialized inside an identical empty Form (`empty_form.rs:21-94`)."""
+    from ..fragment import FragmentObject
+
+    if (
+        stream.length != 0
+        or stream.direct is None
+        or stream.reference.generation != 0
+        or stream.inspection_error is not None
+        or stream.data_start > _MAX_HEAD
+    ):
+        return None
+    outer = _head(reader, start)
+    if outer is None:
+        return None
+    if (
+        not isinstance(outer.tail, StreamTail)
+        or outer.tail.data_start != stream.data_start
+        or outer.reference != stream.reference
+    ):
+        return None
+    prof_a = _profile(outer)
+    if prof_a is None:
+        return None
+    inner_at = start + stream.data_start
+    inner = _head(reader, inner_at)
+    if inner is None:
+        return None
+    if not inner.bytes or not (48 <= inner.bytes[0] <= 57):
+        return None
+    prof_b = _profile(inner)
+    if prof_b is None:
+        return None
+    if inner.reference != outer.reference or prof_a != prof_b:
+        return None
+    if not isinstance(inner.tail, StreamTail):
+        return None
+    inner_data_start = inner.tail.data_start
+    data_at = inner_at + inner_data_start
+    tails = reader.read_bytes(data_at, min(reader.range.length - data_at, _TAIL_WINDOW))
+    inner_end = _tail_end(tails, 0)
+    if inner_end is None:
+        return None
+    outer_end = _tail_end(tails, inner_end)
+    if outer_end is None:
+        return None
+    if (
+        reader.read_bytes(start, stream.data_start) != outer.bytes[: stream.data_start]
+        or reader.read_bytes(inner_at, inner_data_start) != inner.bytes[:inner_data_start]
+        or reader.read_bytes(data_at, outer_end) != tails[:outer_end]
+    ):
+        raise reader.malformed(
+            start,
+            stream.reference,
+            "nested empty Form changed while reading",
+        )
+    return (
+        FragmentObject(
+            reference=inner.reference,
+            range=PdfRange(
+                offset=reader.absolute(inner_at),
+                length=inner_data_start + inner_end,
+            ),
+        ),
+        data_at + outer_end,
+    )
 
 
 def _head(reader: Reader, at: int) -> ObjectHead | None:
@@ -236,4 +309,4 @@ def recover_indexed_empty_form(
     return (outer, ObjectLocation(offset=at, length=length))
 
 
-__all__ = ["recover_indexed_empty_form", "trim_decimal_zeros"]
+__all__ = ["candidate", "recover_indexed_empty_form", "trim_decimal_zeros"]

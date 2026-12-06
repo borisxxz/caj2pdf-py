@@ -94,6 +94,18 @@ class ObjectId:
         return PdfRef(self._number, 0)
 
 
+@dataclass(frozen=True, slots=True)
+class OmittedPage:
+    """One damaged CAJ page replaced with a blank page under `--allow-damaged`.
+
+    Ported from `operations/convert.rs:90-94` (`OmittedPage { page_index, offset }`).
+    `page_index` is zero-based; `offset` is the absolute input byte offset.
+    """
+
+    page_index: int
+    offset: int
+
+
 def pdf_range(source_size: int, header_offset: int) -> PdfRange:
     """Range of a PDF starting at `header_offset` inside a source of `source_size` bytes."""
     length = max(0, source_size - header_offset)

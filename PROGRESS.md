@@ -12,11 +12,11 @@
 ## 常用命令
 
 ```text
-uv run python -m caj2pdf_py convert INPUT -o OUTPUT [--no-bookmarks] [--ttkn-response-file FILE] [-f|--force]  转换文档为 PDF
+uv run python -m caj2pdf_py convert INPUT -o OUTPUT [--no-bookmarks] [--allow-damaged] [--ttkn-response-file FILE] [-f|--force]  转换文档为 PDF
 uv run python -m caj2pdf_py gui                                    启动桌面窗口界面（pywebview + NiceGUI）
 uv run python -m caj2pdf_py web [--port 8765] [--password 口令]    启动浏览器界面服务
 uv run python -m caj2pdf_py inspect 文件路径 [--json] [--bookmarks] [--pages]   检查一个文档
-uv run pytest -q                                  快速测试（约 45 秒）
+uv run pytest -q                                  快速测试（约 60 秒）
 uv run pytest -m full -q tests/acceptance/test_stage3_convert.py  21 份 HN-A/C8 图像样本完整转换验收（约 8 分钟；单跑 4 份 JBIG2 约 3 分钟）
 uv run pytest -m full -q tests/acceptance/test_jbig1_oracle.py    1,400 张黑白图像的完整验收（约 32 秒）
 uv run pytest -m full -q tests/unit/test_hnc8_jpeg.py             JPEG 扫描的完整比对（约 30 秒）
@@ -118,7 +118,7 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
 
 ## 阶段 5：PDF 读入、KDH 解封装与 TTKN 加密 PDF
 
-状态：已完成（2026-12-06）。
+状态：已完成（2026-12-06，已通过用户检查点，提交 `5910268`）。
 
 - 新增与更新模块：
   - `core/pdf/types.py`、`core/pdf/page_walk.py`：PDF 定位错误辅助（`pdf_error`、`ambiguous_repair`、`is_pdf_problem`、`is_malformed_pdf`、`pdf_range`）、倍增容量模拟 `BoundedCapacity` / `BoundedList` 与深度优先 `/Pages` 页树遍历器 `PageWalk`。
@@ -143,17 +143,45 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
   - 独立 Rust 对照复核（`Stage 5 Parity Reviewer`）确认核心解析/尾部/对象流/`resource_repair`/`empty_form`/KDH/TTKN 密码算法一致，并修复所报 1 项高优先级（CLI 覆盖保护、悬空符号链接、提交前同句柄复检与 `fsync`）、5 项中优先级（`--ttkn-response-file` 重复与错误序、`OutlineBuilder` 顺序预留、`ttkn/wrapper.py` XML 声明属性序/属性 `&`/错误类型与 `<!DOCTYPE` 边界、减少秘密 `bytes` 复制、精确 64 位 `size_of` 常量）及低优先级项（`swap_remove`、取消优先级、`convert` 校验顺序、`_Output` 毒化、先计数后分配、过长数字守卫与 docstring）。
   - 最终验证：`ruff check .` 全通过、`mypy`（73 个源文件）0 问题；完整快速测试先跑出 **799 / 800 通过**（31 个 `@pytest.mark.full` 跳过，49.38s，仅新增 `<!DOCTYPE unclosed<right-meta>` 回归用例报错），修复 `ttkn/wrapper.py` 的 `_has_closed_doctype` 后复跑 `ruff`、`mypy` 及 `test_ttkn.py` + `test_stage5_pdf_kdh.py`（**10 / 10 通过**，1.37s）。
 
+## 阶段 6：CAJ（`CAJ\0`）容器解析、PDF 片段重建与损坏修复
+
+状态：已完成（2026-12-06）。
+
+- 新增与更新模块：
+  - `core/bookmarks.py`、`core/hnc8/outline.py`：将 `Bookmark`、`BookmarkVisitor`、`MapPage` 与 `decode_gb18030` 提升至 `core/bookmarks.py`（`hnc8/outline.py` 原样重导出），彻底消除跨包循环导入。
+  - `core/caj/`：
+    - `metadata.py`：严格 `CAJ\0` 头、512 行批量页表（12 字节/行，允许零长度行，严格连续性与正唯一页对象号校验）与 308 字节 GB18030 目录读取器（`CajPageRow`、`CajMetadata`、`parse_metadata`，`CajContext(record)` 1-based 定位与精确 64 位 `size_of` 上限）。
+    - `converter.py`：`convert_caj`、`CajConvertSummary`、`ExtendedSource`（先全片段扫描，畸形 PDF 时按倒序页表行收集候选并重试，必要时执行 `SubstitutionPlan` 稀疏视图重扫与前后 SHA-256 校验，合成缺失 `/Pages` 分组与根节点的 CAJViewer Letter `[0 0 612 792]` 兜底 `/MediaBox`，校验 QITE `source_paths`、修复悬空直接/间接 `/Dest` 与缺失可选 `/AP` 链接，支持 `--allow-damaged` 空白页替换）。
+  - `core/pdf/fragment.py`、`core/pdf/outline.py`、`core/pdf/xref.py`、`core/pdf/types.py`：
+    - `fragment.py`：`FragmentObject`、`FragmentPlan`、`InspectedObject`、`InspectedPlan`、`append_replacement`、`reconstruct_fragment_with_bookmarks`、`reconstruct_inspected`（支持跨块涂白重复相同 `/MediaBox`、保留 `/PageLabels`、`/XYZ null null null` 书签写出、复用 `PageWalk` 校验已有页树）。
+    - `outline.py`：新增 `OutlineItem`、`write_item`、`write_root`。
+    - `xref.py`：`write_xref(..., dense=True)` 改为 **O(1) 内存前向流式写出**（每 200 行刷写一次，彻底消除稀疏高编号片段构造反向 `free_next` 字典导致的内存放大）。
+    - `types.py`：新增 `OmittedPage(page_index, offset)`。
+  - `core/pdf/input/`（9 个 CAJ 片段检查、扫描与修复子模块）：
+    - `fragment_inspect.py`（`FragmentKind`、`FragmentInspection`、`inspect_head`、`PlannedObject`、`parse_planned_object`、`finish_planned_object`、`inspect_generated_object`）
+    - `fragment_scan.py`（`collect_fragment_candidates`、`scan_fragment_with_candidates`、`scan_damaged_fragment`、最多 16 轮间接 `/Length` 批量重试与重放去重）
+    - `recovery.py`（`try_recover`、`PatchedSource`、`blank_fragment_page`、`substitute_damaged_pages`、`find_endstream`）
+    - `orphan.py`、`epilogue.py`、`empty_form.py`（补齐 `candidate`）、`catalog_recovery.py`、`pattern_matrix.py`、`source_path.py`、`stream_substitution.py`（`0xCA 0xA7 0xC2 0xE4 -> 0xB5 0xF4` 校验和 + SHA-256 + 页表锚点三重验证）、`link_repair.py`。
+  - `core/inspect.py`、`core/convert.py`、`cli.py`、`__init__.py`：`CONVERTIBLE_FORMATS` 扩展至 `{PDF, CAJ, KDH, HN, C8}`（仅剩 `NH`/`TEB`/`CAA` 暂不支持）；`inspect` 补齐 CAJ 页数与书签（新增 `read_outline`）；`convert` 新增 `allow_damaged` 与 `omitted_pages`；CLI 新增可重复 `--allow-damaged`、`EXIT_PARTIAL = 3` 及逐页标准错误告警。
+- 验收与复核结果（对照 `caj2pdf-rust` v0.8.1 `@ 5d5b3e4`）：
+  - **17 份真实 CAJ 样本全量验收**（总耗时约 7.54s，按 SHA-256 定位）：
+    - **16 / 17 严格模式无损转换通过**（含 v0.7.0 新增恢复的 `issue-20`、`issue-25`、`issue-85`、`issue-90`，高于 `HANDOVER.md` 所引旧版 v0.4.0 的 12/5 基线），`pypdf`、`pypdfium2` 与 `PdfIndex.open` 复索引全部通过（0 项待修复）；其中 `issue-77`（75 页、58 书签）全部 58 条书签的层级、标题与目标页码逐条核对一致，`issue-25` 保留 `/PageLabels`，`issue-20` 全部 63 页 Flate 流正常解压。
+    - **1 / 17 严格模式拒绝**：`issue-39`（`5e1ea482a56a...`）在精确字节偏移 **`898312`** 返回 `MalformedError`（写入 0 字节，CLI 退出码 `1`，无目标文件或 `.caj2pdf.tmp` 残留）；开启 `--allow-damaged` 后 CLI 返回退出码 **`3`**、输出 4 条逐页告警，并生成可读的 80 页 / 72 书签 PDF，精确替换 4 页空白页（1-based：`24, 25, 27, 31`）。
+  - **全 56 份矩阵样本 `inspect` 与批处理队列补验完成**：49 份受支持样本（27 HN/C8 + 17 CAJ + 3 KDH + 2 PDF）页数全部与 `matrix.json` 一致并正常入队（`waiting=49`），仅 7 份 TEB 样本标记为 `暂不支持`（`unsupported=7`）。
+  - 目视抽检渲染：`issue-77`（612×792 Letter 兜底）、`issue-20`、`issue-25`、`issue-90` 首页文字、纹理与彩色封面均清晰完整，`issue-39` 第 24 页为空白 A4（596×842，0 非白像素）。
+  - 独立 Rust 对照复核（`Stage 6 CAJ Parity Reviewer`）确认 14 个文件对零差异，并修复所报 1 项高优先级（`xref.py` 稀疏密集 xref 改为 O(1) 内存流式写出）、2 项中优先级（`stream_substitution._inflate` 多步尾字节不重复扣除 `unconsumed_tail`、`fragment._build_outline_nodes` 拒绝负 `depth`）及低优先级项（`fragment_scan._index_object` 重复键上限顺序、`fragment.py` 64 位 `size_of` 常量与空 `kid_buf` 写入、`metadata.py` 每次重新读取 `source.size()`、`cli.py` 逐行忽略告警写错、`empty_form.__all__` 与 docstring），补齐 3 个回归测试。
+  - 最终验证：`ruff check .` 全通过、`mypy`（87 个源文件）0 问题、完整快速测试 **`839 passed, 31 deselected`（62.03s）**。
+
 ## 留到后续阶段处理的事项
 
 详细的说明见 `HANDOVER.md` 第 8 节。
 
 - `core/hnc8/structure.py` 中仍保留原生文本记录（`native.rs`）的临时框架解析代码，待阶段 7 建立正式原生文本模块后替换。
-- CAJ 还没有读取和转换代码（阶段 6，共 17 份样本；同时将补齐 `pdf/fragment.rs` 与 9 个 CAJ 专用 `pdf/input/` 碎片扫描/修复子模块）：`inspect` 对 CAJ 只报告格式，页数和目录为未知。
 - C8 / HN-B 原生文字页与 C8 URI 链接尚未实现（阶段 7，影响 6 份 HN/C8 样本；本机已检测到 `CAJViewer9.0/Resource/cajfonts` 全部 9 个 `HG*_CNKI` 字体与 Windows 系统字体）。
 - 压缩数据损坏时，报错的位置和具体原因可能与参考项目不同（使用了不同的解码库）。
 - `pyproject.toml` 的作者字段保留现有配置（`Boris007 <450118331@qq.com>`）。
 
 ## 下一步
 
-1. **阶段 6**：CAJ（页表、308 字节目录、PDF 片段扫描重建、8 项损坏修复模块与 `--allow-damaged` 空白页兜底）。
-2. **阶段 7**：C8 / HN-B 原生文字页与 C8 URI 链接（接入外部 CAJViewer / Windows 字体）。
+1. **阶段 7**：C8 / HN-B 原生文字页与 C8 URI 链接（接入外部 CAJViewer / Windows 字体）。
+2. **阶段 8**：Windows 打包（安装程序与便携 zip）及 20 份样本端到端安装/卸载验证。

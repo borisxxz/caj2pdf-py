@@ -33,7 +33,17 @@ class _BytesWriter(Protocol):
     def write_bytes(self, data: bytes | bytearray | memoryview) -> None: ...
 
 
-class OutlineSink(Protocol):
+class ObjectOutlineSink(Protocol):
+    """Minimal whole-object sink for `write_item` and `write_root` (`outline.rs:32-40`)."""
+
+    def begin_object(self, obj_id: Any) -> None: ...
+
+    def write_bytes(self, data: bytes | bytearray | memoryview) -> None: ...
+
+    def end_object(self) -> None: ...
+
+
+class OutlineSink(ObjectOutlineSink, Protocol):
     """Minimal object sink accepted by `OutlineBuilder` (`PdfWriter` or `AppendWriter`)."""
 
     @property
@@ -44,12 +54,6 @@ class OutlineSink(Protocol):
     def prepare_objects(self, additional: int) -> None: ...
 
     def reserve_object(self) -> Any: ...
-
-    def begin_object(self, obj_id: Any) -> None: ...
-
-    def write_bytes(self, data: bytes | bytearray | memoryview) -> None: ...
-
-    def end_object(self) -> None: ...
 
     def write_object(self, obj_id: Any, body: bytes | bytearray | memoryview) -> None: ...
 
@@ -81,6 +85,64 @@ def write_utf16be_hex_string(writer: _BytesWriter, text: str) -> None:
         chunk = raw[offset : offset + _HEX_CHUNK_UTF16_BYTES]
         writer.write_bytes(chunk.hex().upper().encode("ascii"))
     writer.write_bytes(b">")
+
+
+@dataclass
+class OutlineItem:
+    """One outline item's links (`outline.rs:48-83`)."""
+
+    reference: Any
+    parent: Any
+    page: OutlineRef
+    view: BookmarkView
+    previous: Any = None
+    next: Any = None
+    first_child: Any = None
+    last_child: Any = None
+    descendants: int = 0
+
+
+def write_item(out: ObjectOutlineSink, item: OutlineItem, title: str) -> None:
+    """Write one outline item dictionary as a whole object (`outline.rs:112-148`)."""
+    dest_view = "/Fit" if item.view is BookmarkView.FIT else "/XYZ null null null"
+    out.begin_object(item.reference)
+    out.write_bytes(b"<< /Title ")
+    write_utf16be_hex_string(out, title)
+    parent_dest = (
+        f" /Parent {_fmt_ref(item.parent)} "
+        f"/Dest [{_fmt_ref(item.page)} {dest_view}]"
+    )
+    tail = bytearray(parent_dest.encode("ascii"))
+    if item.previous is not None:
+        tail.extend(f" /Prev {_fmt_ref(item.previous)}".encode("ascii"))
+    if item.next is not None:
+        tail.extend(f" /Next {_fmt_ref(item.next)}".encode("ascii"))
+    if item.first_child is not None and item.last_child is not None:
+        tail.extend(
+            f" /First {_fmt_ref(item.first_child)} /Last {_fmt_ref(item.last_child)} "
+            f"/Count {item.descendants}".encode("ascii")
+        )
+    tail.extend(b" >>")
+    out.write_bytes(bytes(tail))
+    out.end_object()
+
+
+def write_root(
+    out: ObjectOutlineSink,
+    root: Any,
+    first: Any,
+    last: Any,
+    count: int,
+) -> None:
+    """Write the outline root dictionary as a whole object (`outline.rs:151-168`)."""
+    out.begin_object(root)
+    out.write_bytes(
+        (
+            f"<< /Type /Outlines /First {_fmt_ref(first)} "
+            f"/Last {_fmt_ref(last)} /Count {count} >>"
+        ).encode("ascii")
+    )
+    out.end_object()
 
 
 @dataclass

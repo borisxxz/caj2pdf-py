@@ -11,13 +11,13 @@ Ported from caj2pdf-rust (MIT licence): `crates/caj2pdf-core/src/operations/insp
 
 The family is detected unless `InspectOptions.format` names it, and is reported
 to `Progress.format`; an empty or unrecognized input is refused with
-"unsupported input format".  This build reads PDF, KDH, HN and C8 with the
-ported readers and has no reader yet for CAJ (Stage 6): CAJ, NH, TEB and CAA
-report their format and `None` for every count.  `CONVERTIBLE_FORMATS` contains
-`PDF`, `KDH`, `HN` and `C8`, so `conversion_supported` is `true` for them (text
-report: `"supported"` for PDF/KDH, `"experimental"` for HN/C8) and `false` with
-an `unsupported_reason` for `CAJ`, `NH`, `TEB`, and `CAA`.  `index_pdf` is
-ported; `read_outline` joins with the CAJ metadata reader in Stage 6.
+"unsupported input format".  This build reads PDF, CAJ, KDH, HN and C8 with the
+ported readers; NH, TEB and CAA report their format and `None` for every count.
+`CONVERTIBLE_FORMATS` contains `PDF`, `CAJ`, `KDH`, `HN` and `C8`, so
+`conversion_supported` is `true` for them (text report: `"supported"` for
+PDF/CAJ/KDH, `"experimental"` for HN/C8) and `false` with an
+`unsupported_reason` for `NH`, `TEB`, and `CAA`.  Both `index_pdf` and
+`read_outline` are exported.
 
 Rust writes a report to a `Write` sink and returns `io::Result`; here a report
 is written as UTF-8 to a `ByteSink` and the sink's `OSError` propagates for
@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from .bookmarks import Bookmark, BookmarkVisitor, Collected, CountingVisitor, page_number
+from .caj import parse_metadata as parse_caj_metadata
 from .detect import Detection, InputFormat, Observer, Progress, refused
 from .error import (
     U64_MAX,
@@ -100,6 +101,7 @@ __all__ = [
     "inspect_pages",
     "page_error",
     "printable",
+    "read_outline",
     "signature_text",
     "unsupported_reason",
     "write_application_info_warning",
@@ -115,13 +117,14 @@ MAX_OUTLINE_DEPTH = 64
 """The initial validated HN-A outline depth (inspect.rs:199, 203)."""
 
 CONVERTIBLE_FORMATS: frozenset[InputFormat] = frozenset(
-    {InputFormat.PDF, InputFormat.KDH, InputFormat.HN, InputFormat.C8}
+    {InputFormat.PDF, InputFormat.CAJ, InputFormat.KDH, InputFormat.HN, InputFormat.C8}
 )
 """The families this build can convert to PDF.
 
-Supports PDF pass-through/TTKN, KDH decoding, and image-based HN/C8 composition.
-`conversion_supported`, `unsupported_reason` and the `Conversion:` line all
-follow this set, so the report never claims a route this build lacks.
+Supports PDF pass-through/TTKN, CAJ reconstruction, KDH decoding, and
+image-based HN/C8 composition. `conversion_supported`, `unsupported_reason` and
+the `Conversion:` line all follow this set, so the report never claims a route
+this build lacks.
 """
 
 
@@ -137,8 +140,8 @@ class InspectOptions:
     family skips detection, so an explicit PDF must start with its header."""
 
     bookmarks: bool = False
-    """List the outline entries where the format has a readable outline (HN-A in
-    this build); otherwise they are only counted."""
+    """List the outline entries where the format has a readable outline (CAJ and
+    HN-A in this build); otherwise they are only counted."""
 
     structure: bool = False
     """Read the document-level `Structure` for a per-page report."""
@@ -266,8 +269,8 @@ def _read_info(
 ) -> DocumentInfo:
     """Fill a summary for the detected family (inspect.rs:122-169).
 
-    PDF, KDH, HN and C8 are read and validated; CAJ joins in Stage 6, while NH,
-    TEB and CAA report only their family.
+    PDF, CAJ, KDH, HN and C8 are read and validated; NH, TEB and CAA report
+    only their family.
     """
     info = DocumentInfo.unknown(detection.format)
     if detection.format is InputFormat.PDF:
@@ -275,6 +278,13 @@ def _read_info(
         index = PdfIndex.open(source, span, limits, observer)
         info.page_count = len(index.pages)
         info.has_outline = index.has_outlines
+    elif detection.format is InputFormat.CAJ:
+        metadata = parse_caj_metadata(source, limits, observer)
+        info.page_count = metadata.page_count
+        info.has_outline = bool(metadata.bookmarks)
+        info.bookmark_count = len(metadata.bookmarks)
+        if options.bookmarks:
+            info.bookmarks = metadata.bookmarks
     elif detection.format is InputFormat.KDH:
         if options.structure:
             # A different signature is reported instead of an error, so that it
@@ -292,6 +302,23 @@ def _read_info(
     elif detection.format in (InputFormat.HN, InputFormat.C8):
         _inspect_hnc8(source, info, options, limits, observer)
     return info
+
+
+def read_outline(
+    source: RangedSource,
+    limits: Limits,
+    cancellation: Progress | Cancellation = NEVER_CANCEL,
+) -> list[Bookmark]:
+    """Read CAJ outline entries from a detected CAJ source (`inspect.rs:345-356`).
+
+    Refuses any non-CAJ family via `refused()`.
+    """
+    observer = Observer(cancellation)
+    tracked = observer.track(source)
+    detection = observer.resolve(tracked, None, limits)
+    if detection.format is InputFormat.CAJ:
+        return parse_caj_metadata(tracked, limits, observer).bookmarks
+    raise refused()
 
 
 def index_pdf(
