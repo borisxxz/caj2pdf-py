@@ -188,6 +188,7 @@ class BatchSettings:
     naming_pattern: str = "{stem}.pdf"
     conflict_policy: ConflictPolicy = ConflictPolicy.SKIP
     keep_bookmarks: bool = True
+    allow_damaged: bool = False
     font_dir: str = field(default_factory=detect_default_font_dir)
     concurrency: int = 2
     theme: ThemeMode = ThemeMode.LIGHT
@@ -211,6 +212,7 @@ class BatchSettings:
             naming_pattern=pattern,
             conflict_policy=ConflictPolicy(self.conflict_policy),
             keep_bookmarks=bool(self.keep_bookmarks),
+            allow_damaged=bool(self.allow_damaged),
             font_dir=self.font_dir.strip(),
             concurrency=concurrency,
             theme=ThemeMode(self.theme),

@@ -156,6 +156,7 @@ class BatchStore:
                     raw.get("conflict_policy", defaults.conflict_policy.value)
                 ),
                 keep_bookmarks=raw.get("keep_bookmarks", "1") not in ("0", "false", "False"),
+                allow_damaged=raw.get("allow_damaged", "0") in ("1", "true", "True"),
                 font_dir=raw.get("font_dir", defaults.font_dir),
                 concurrency=int(raw.get("concurrency", str(defaults.concurrency))),
                 theme=ThemeMode(raw.get("theme", defaults.theme.value)),
@@ -175,6 +176,7 @@ class BatchStore:
             ("naming_pattern", normalized.naming_pattern),
             ("conflict_policy", normalized.conflict_policy.value),
             ("keep_bookmarks", "1" if normalized.keep_bookmarks else "0"),
+            ("allow_damaged", "1" if normalized.allow_damaged else "0"),
             ("font_dir", normalized.font_dir),
             ("concurrency", str(normalized.concurrency)),
             ("theme", normalized.theme.value),

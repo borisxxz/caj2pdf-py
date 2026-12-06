@@ -10,7 +10,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
-from ..core.convert import ConvertOptions, convert, native_font_mode
+from ..core.convert import ConversionReport, ConvertOptions, convert, native_font_mode
 from ..core.detect import InputFormat, Progress
 from ..core.error import Caj2pdfError, ErrorKind, OperationCancelledError, invalid, unsupported
 from ..core.inspect import (
@@ -38,7 +38,9 @@ from .naming import commit_temp_file, plan_output, remove_temp_file
 from .store import BatchStore
 
 ProgressCallback = Callable[[float], None]
-ConverterFn = Callable[[Job, Path, Limits, Cancellation, ProgressCallback], None]
+ConverterFn = Callable[
+    [Job, Path, Limits, Cancellation, ProgressCallback], ConversionReport | None
+]
 StateListener = Callable[[], None]
 
 
@@ -75,8 +77,9 @@ def default_converter(
     on_progress: ProgressCallback,
     *,
     keep_bookmarks: bool = True,
+    allow_damaged: bool = False,
     font_dir: str = "",
-) -> None:
+) -> ConversionReport:
     """Convert `job.source_path` into `temp_path` via `core.convert.convert`."""
     if cancellation.is_cancelled():
         raise OperationCancelledError()
@@ -107,19 +110,37 @@ def default_converter(
                         )
                     except FontLoadError as exc:
                         raise invalid(f"外部字体加载失败：{exc.message}") from exc
-            convert(
+            return convert(
                 source,
                 sink,
                 limits,
                 progress,
                 ConvertOptions(
                     include_bookmarks=keep_bookmarks,
+                    allow_damaged=allow_damaged,
                     fonts=None if opened_fonts is None else opened_fonts.fonts,
                 ),
             )
     finally:
         if opened_fonts is not None:
             opened_fonts.close()
+
+
+def _format_conversion_warnings(report: ConversionReport | None) -> list[str]:
+    if report is None:
+        return []
+    messages: list[str] = []
+    if report.substituted_glyphs > 0:
+        messages.append(
+            f"{report.substituted_glyphs} 个私用区字形使用视觉替代渲染"
+            "（原始码位已保留在 PDF ActualText 中）"
+        )
+    if report.omitted_pages:
+        pages = ", ".join(str(p.page_index + 1) for p in report.omitted_pages)
+        messages.append(
+            f"已用空白页替代 {len(report.omitted_pages)} 个损坏 CAJ 页（第 {pages} 页）"
+        )
+    return messages
 
 
 def _parse_format(name: str | None) -> InputFormat | None:
@@ -703,6 +724,7 @@ class BatchEngine:
                 self.store.update_job(job)
                 self._notify_listeners()
 
+        conv_report: ConversionReport | None = None
         try:
             if cancel_event.is_set():
                 raise OperationCancelledError()
@@ -710,17 +732,18 @@ class BatchEngine:
             with open(temp_path, "wb"):
                 pass
             if self._converter is default_converter:
-                default_converter(
+                conv_report = default_converter(
                     job,
                     temp_path,
                     self.limits,
                     cancellation,
                     report_progress,
                     keep_bookmarks=settings.keep_bookmarks,
+                    allow_damaged=settings.allow_damaged,
                     font_dir=settings.font_dir,
                 )
             else:
-                self._converter(
+                conv_report = self._converter(
                     job, temp_path, self.limits, cancellation, report_progress
                 )
             if cancel_event.is_set():
@@ -794,11 +817,21 @@ class BatchEngine:
             job.status = JobStatus.COMPLETED
             job.progress = 1.0
             job.error_message = None
+            warn_messages = _format_conversion_warnings(conv_report)
+            if warn_messages:
+                existing = set(job.warnings)
+                for msg in warn_messages:
+                    if msg not in existing:
+                        job.warnings.append(msg)
+                        existing.add(msg)
+                job.warning_count = max(job.warning_count, len(job.warnings))
             out_size = output_path.stat().st_size if os.path.exists(output_path) else 0
             self.store.update_job(
                 job,
                 log_entry=("INFO", f"转换完成：{output_path.name}（{out_size:,} 字节）"),
             )
+            for msg in warn_messages:
+                self.store.add_log(job.id, "WARN", msg)
         finally:
             if job.status is not JobStatus.COMPLETED:
                 remove_temp_file(temp_path)

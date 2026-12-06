@@ -234,15 +234,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.ps1 
   - `packaging/build_windows.ps1`：一键构建便携 zip、安装包 exe 与 `dist/SHA256SUMS.txt`，内置零 `.ttf`/`.otf`/`.ttc`/样例文件门禁校验（`dist/` 与 `build/` 已在 `.gitignore` 中忽略）。
   - `docs/USER_GUIDE.md`：简明中文用户手册（格式支持表、安装/便携/卸载、三种用法、外部字体配置、退出码与常见排查）。
 - 构建产物（均经零字体/样例门禁校验，位于本地 `dist/`，未提交入 Git）：
-  - `caj2pdf-py-0.1.0-win64-portable.zip`：**108.19 MB**（SHA-256 `dc0f296dba63e4ed96f3bd158cba327adbe8aa4ed5e531ae4092d19c782b31b1`）
-  - `caj2pdf-py-0.1.0-win64-setup.exe`：**87.67 MB**（SHA-256 `f0557d4db421a5dfe3cffd54a55b92a1647e8b598c49b5399eb67da1eeee8cc7`）
-- 端到端验收结果（耗时 87.4 秒）：
-  - 静默安装 `setup.exe` → 验证 `caj2pdf-py.exe`（PE 子系统 CUI=3）与 `caj2pdf-gui.exe`（GUI=2）、开始菜单组与 `HKCU\...\Uninstall` 注册表项、零字体/样例夹带。
-  - 在剥离 Python / `uv` / `.venv` 且未设 `PYTHONHOME`/`PYTHONPATH` 的进程环境中，使用已安装的 `caj2pdf-py.exe` 成功转换 **20 / 20 份真实样本（共 594 页）**：6 份原生文字（3 HN-B + 3 C8，含 `issue-66` 23 条 URI 链接与 `pypdfium2` 可选中文文字）、2 份图像 C8（JBIG1 + JBIG2）、2 份 HN-A（`issue-47` 37p + `issue-29` 48p）、3 份 KDH、2 份 PDF、5 份 CAJ（4 份严格模式含 `issue-77`/`issue-20`/`issue-25`/`issue-2` + `issue-39` 严格拒绝退出码 `1` 及 `--allow-damaged` 退出码 `3` 输出 80 页），另验证 1 份 TEB（`issue-61/1.teb`）明确拒绝退出码 `1` 且零残留文件。（说明：本验收在本机通过剥离环境变量模拟无 Python 进程环境，尚未在另一台完全未装 Python 的纯净 Windows 虚拟机上复测。）
-  - 实测已安装 `caj2pdf-py.exe web`：无口令下 `/api/download/{id}` 中文文件名与 `/api/download-all` 重名消歧 ZIP 下载均成功且临时 ZIP 自动删除；开启 `--password` 后未登录访问两个下载接口均返回 `401`。
-  - 实测便携 zip 解压运行：转换 `issue-66`（C8 原生）与 `issue-58`（C8 JBIG2）通过，启动 `web` 自动在 `.\data\queue.db` 创建便携数据库。
-  - 实测静默卸载 `unins000.exe /VERYSILENT`：安装目录、开始菜单目录与卸载注册表项全部**零残留**（因本机已有阶段 2 遗留的 `%LOCALAPPDATA%\caj2pdf-py`，本次未附加 `/PURGEDATA` 以免误删用户数据）。
-  - 最终代码检查（在所有代码修改完成后执行）：`ruff check .` 全通过、`mypy`（103 个源文件）0 问题、完整快速测试 **`878 passed, 39 deselected`（100.47s）**。
+  - `caj2pdf-py-0.1.0-win64-portable.zip`：**108.81 MB**（SHA-256 `d2f7c24a590bf66b3ffe06221b7f8a0514d5bc974be298ad1affbc3923fd8f64`）
+  - `caj2pdf-py-0.1.0-win64-setup.exe`：**88.29 MB**（SHA-256 `3a1a832c851d3358f3e9beab7e7fe8c5824661ee1e0d6a7fcceb626885e61785`）
+- 发布前收尾增强（`v0.1.0`）：
+  - **核心测试覆盖率核验**（`coverage run --source=src/caj2pdf_py/core -m pytest -q`）：全部 `core/` **86%**（21,356 语句 / 3,046 未覆盖），排除 Numba `@njit` 内核 **87%**（21,119 语句 / 2,848 未覆盖），达到 `HANDOVER.md` ≥ 85% 要求（另 `native_page.py`/`compose_native.py` 其余分支由 `@pytest.mark.full` 真实样本验收覆盖）。
+  - **GUI / 批处理补齐 `allow_damaged` 与告警日志**：`BatchSettings` 新增 `allow_damaged: bool = False`（SQLite 键值持久化，兼容旧库），`ui/app.py` 设置弹窗与侧边栏同步展示，`default_converter` 返回 `ConversionReport` 并将私用区视觉替代字形与损坏空白替代页码记入 `job.warnings` 及 `WARN` 日志。
+  - **自动化工作流与仓库卫生**：新增 `.github/workflows/ci.yml`（Windows/Ubuntu 零字体门禁 + `ruff` + `mypy` + `pytest -q`）、`.github/workflows/release.yml`（`v*` tag 自动构建 Windows 安装包/便携包并发布 Release）与 `CHANGELOG.md`；脱敏 `HANDOVER.md` 第 38 行旧临时目录用户名路径，清理 `.coverage` 与 `%TEMP%\caj2pdf-smoke`。
+- 端到端验收结果：
+  - 首轮 20 份全量验收（耗时 87.4 秒，剥离 Python/`uv`/`.venv` 环境）：静默安装 `setup.exe` → 验证 `caj2pdf-py.exe`（CUI=3）与 `caj2pdf-gui.exe`（GUI=2）、开始菜单组与 `HKCU\...\Uninstall` 注册表项、零字体/样例夹带；转换 **20 / 20 份真实样本（共 594 页）**：6 份原生文字（3 HN-B + 3 C8，含 `issue-66` 23 条 URI 链接与 `pypdfium2` 可选中文文字）、2 份图像 C8（JBIG1 + JBIG2）、2 份 HN-A（`issue-47` 37p + `issue-29` 48p）、3 份 KDH、2 份 PDF、5 份 CAJ（4 份严格模式含 `issue-77`/`issue-20`/`issue-25`/`issue-2` + `issue-39` 严格拒绝退出码 `1` 及 `--allow-damaged` 退出码 `3` 输出 80 页），另验证 1 份 TEB（`issue-61/1.teb`）明确拒绝退出码 `1` 且零残留；实测 `web` 中文文件名下载、ZIP 批量打包与 `--password` `401` 拦截、便携 zip `.\data\queue.db` 与静默卸载零残留。
+  - 最终 `v0.1.0` 重打包复验（耗时 27 秒）：确认 `portable.zip` 与 `setup.exe` 包含最新 `README.md`/`USER_GUIDE.md` 且零字体/样例；静默安装后在隔离环境复验 `issue-66`（299,874 B）、`issue-58`（368,019 B）、`issue-39 --allow-damaged`（退出码 `3`，2,371,394 B）；**真实启动 `caj2pdf-gui.exe`** 确认无崩溃存活并初始化 `queue.db`（安装目录内零 `EBWebView` 残留）；静默卸载后安装目录、开始菜单与卸载注册表项全部零残留（因本机已有阶段 2 遗留的 `%LOCALAPPDATA%\caj2pdf-py`，未传 `/PURGEDATA`）。（说明：尚未在另一台完全未装 Python 的纯净 Windows 虚拟机上复测。）
+  - 最终代码检查（全部在最后一次代码修改后执行）：`ruff check .` 全通过、`mypy`（103 个源文件）0 问题、完整快速测试 **`879 passed, 39 deselected`（81.57s）**。
 
 ## 留到后续阶段处理的事项
 

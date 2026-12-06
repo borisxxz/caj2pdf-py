@@ -430,6 +430,11 @@ def register_ui(
                             precision=0,
                         ).classes("w-36")
 
+                    allow_damaged_switch = ui.switch(
+                        "损坏 CAJ 页用空白页替代（相当于 --allow-damaged）",
+                        value=current.allow_damaged,
+                    )
+
                     with ui.row().classes("w-full items-end gap-2"):
                         font_input = ui.input(
                             "文字页字体目录（留空则自动探测 CAJ2PDF_FONT_DIRS 与 CAJViewer 字体）",
@@ -502,6 +507,7 @@ def register_ui(
                         naming_pattern=str(naming_input.value or "{stem}.pdf"),
                         conflict_policy=ConflictPolicy(str(conflict_select.value)),
                         keep_bookmarks=bool(bookmarks_switch.value),
+                        allow_damaged=bool(allow_damaged_switch.value),
                         font_dir=str(font_input.value or ""),
                         concurrency=int(concurrency_number.value or 2),
                         theme=ThemeMode(str(theme_select.value)),
@@ -698,6 +704,10 @@ def register_ui(
                     ui.label(f"字体目录：{font_state}").classes(
                         "text-xs text-slate-600 dark:text-slate-400"
                     )
+                    if cfg.allow_damaged:
+                        ui.label("损坏 CAJ 页：空白页替代").classes(
+                            "text-xs text-amber-600 dark:text-amber-400"
+                        )
 
         @ui.refreshable
         def render_task_table() -> None:

@@ -35,7 +35,7 @@
 |---|---|
 | Python 项目 | `D:\tem\2\caj2pdf-py`。还没有做任何 Git 提交 |
 | 参考项目（只读） | `D:\tem\2\caj2pdf-rust`，caj2pdf-rust v0.8.1，提交 5d5b3e4。不要修改它 |
-| 真实样本 | `C:\Users\xzb19\AppData\Local\Temp\caj2pdf-real-samples\CAJSamples`。公开样例仓库 caj2pdf/CAJSamples 的本机副本，127 个文件，约 350 MB。它在临时目录里，可能被系统清理，建议移到 `D:\tem\2\caj2pdf-samples` 并更新下一行的配置 |
+| 真实样本 | `%TEMP%\caj2pdf-real-samples\CAJSamples`。公开样例仓库 caj2pdf/CAJSamples 的本机副本，127 个文件，约 350 MB。它在临时目录里，可能被系统清理，建议移到 `D:\tem\2\caj2pdf-samples` 并更新下一行的配置 |
 | 本机路径配置 | 项目根目录的 `local_paths.json`（已被 Git 忽略），两个键：`rust_repo` 和 `samples_dir`。也可以用环境变量 `CAJ2PDF_RUST_REPO`、`CAJ2PDF_SAMPLES_DIR` 覆盖 |
 | 验收资料 | 参考项目的 `tests/conformance/` 目录：`matrix.json`、`jbig1_oracle.json`、`hnc8_type2_jpeg_inventory.tsv` |
 | 虚拟环境 | 项目下的 `.venv`，Python 3.11.13，由 uv 管理 |

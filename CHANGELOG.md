@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to `caj2pdf-py` are documented here.
+
+## [0.1.0] - 2026-12-06
+
+Initial full pure-Python release ported from MIT-licensed `caj2pdf-rust` (v0.8.1).
+Zero document fonts and zero document samples are bundled or distributed.
+
+### Added
+- **Format inspection (`inspect`)**: recognizes `CAJ`, `HN` (`HN-A` / `HN-B`), `KDH`, `C8`, `PDF`, `NH`, `TEB`, and `CAA`; reports page counts, outlines/bookmarks, and diagnostic page structures in text or fixed-order JSON (`schema_version = 1`).
+- **Document conversion (`convert`)**:
+  - **CAJ (`CAJ\0`)**: strict page-table & 308-byte GB18030 outline parsing, streaming PDF fragment reconstruction, `/Pages` tree synthesis (CAJViewer Letter fallback), lossless corruption recovery, and `--allow-damaged` blank-page substitution (exit code `3`).
+  - **PDF & TTKN**: structural validation, byte-identical clean PDF passthrough, footer/EOF metadata stripping, incremental repair, and offline AESV2 decryption via `--ttkn-response-file`.
+  - **KDH**: header/version verification and streaming 6-byte XOR (`FZHMEI`) decoding.
+  - **HN-A & image C8**: streaming Type-0 JBIG1 (with Numba `@njit` kernel), Type-1/Type-2 JPEG passthrough, Type-3 JBIG2 (with Numba `@njit` kernel), deduplicated image descriptors, HN-A bookmarks, and C8 `CNKI_DOI`/`CNKI_URL` metadata.
+  - **HN-B & C8 native text pages + URI links**: pure-Python ranged OpenType engine (TrueType subsetting, standalone/TTC full embedding excluding `DSIG`, CID-keyed CFF1 subsetting with Type 2 desubroutinization, horizontal band ornament detection), selectable `Type0`/`ToUnicode` PDF text, inline images (`bilevel_overlay`), vector rules/radicals/ornaments, C8 clickable `/Link` annotations, and `0xA661`/`U+E6C7 -> U+0403` `ActualText` visual substitution warnings.
+- **Desktop (`gui`) & browser (`web`) batch workspace**:
+  - Three-column NiceGUI interface backed by persistent SQLite WAL queue with crash recovery, atomic `.caj2pdf.tmp` writes, concurrency/naming/conflict controls, `allow_damaged` toggle, conversion warning logs, and light/dark/auto themes.
+  - LAN password authentication, streaming upload size limits, retention cleanup, authenticated UTF-8 single-file downloads (`/api/download/{job_id}`), and collision-free batch ZIP downloads (`/api/download-all`).
+- **Windows x64 standalone packaging (`packaging/`)**:
+  - Dual launchers (`caj2pdf-gui.exe` windowed + `caj2pdf-py.exe` console) sharing one `_internal/` runtime (no Python required).
+  - Inno Setup 6 per-user installer (`win64-setup.exe`) with clean uninstall (`/PURGEDATA` support) and portable ZIP (`win64-portable.zip` with `portable.flag`).
+  - GitHub Actions CI (`.github/workflows/ci.yml`) and tag-triggered Windows release workflow (`.github/workflows/release.yml`).
+  - Chinese user guide (`docs/USER_GUIDE.md`).
+
+### Notes
+- `NH`, `TEB`, and `CAA` formats are recognized and explicitly reported as unsupported (matching `caj2pdf-rust` v0.8.1).
+- Native text pages require external OpenType fonts (auto-detected from installed CAJViewer `Resource\cajfonts` or `CAJ2PDF_FONT_DIRS`, or supplied via `--fonts` / `--font-<role>`).

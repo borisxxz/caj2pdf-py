@@ -13,5 +13,8 @@ local_paths.json
 .mypy_cache/
 .ruff_cache/
 .hypothesis/
+.coverage
+.coverage.*
+htmlcov/
 *.nbc
 *.nbi

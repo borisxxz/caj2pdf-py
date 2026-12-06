@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify zero bundled document fonts or samples
+        shell: python
+        run: |
+          from pathlib import Path
+          forbidden = {".ttf", ".otf", ".ttc", ".caj", ".kdh", ".nh", ".teb", ".caa"}
+          bad = [
+              str(p)
+              for p in Path(".").rglob("*")
+              if p.is_file()
+              and ".git" not in p.parts
+              and (p.suffix.lower() in forbidden or p.name.lower() == "caj2pdf-fonts-v1.bin")
+          ]
+          assert not bad, f"Forbidden files tracked in repo: {bad}"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.8.x"
+
+      - name: Set up Python 3.11 and sync dependencies
+        shell: pwsh
+        run: |
+          uv python install 3.11
+          uv sync --frozen
+          if ($LASTEXITCODE -ne 0) {
+            uv sync --default-index https://pypi.org/simple
+          }
+
+      - name: Lint (ruff)
+        run: uv run ruff check .
+
+      - name: Type check (mypy)
+        run: uv run mypy
+
+      - name: Fast test suite (pytest)
+        run: uv run pytest -q

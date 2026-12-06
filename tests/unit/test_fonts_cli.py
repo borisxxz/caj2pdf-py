@@ -427,3 +427,39 @@ def test_stage7_parity_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     angle = struct.unpack(">f", struct.pack(">f", -806093 / 65536.0))[0]
     assert _format_f32_decimal(angle) == "-12.300003"
     assert _format_f32_decimal(0.0) == "0"
+
+
+def test_batch_allow_damaged_setting_and_warning_logs(tmp_path: Path) -> None:
+    from caj2pdf_py.batch.engine import BatchEngine
+    from caj2pdf_py.batch.models import BatchSettings, JobStatus
+
+    state_dir = tmp_path / "state"
+    fdir = tmp_path / "subfonts"
+    fdir.mkdir()
+    sub_bytes = _labelled_font(0x0403, 0x4E2D)
+    (fdir / "cjk.ttf").write_bytes(sub_bytes)
+    (fdir / "latin.ttf").write_bytes(sub_bytes)
+
+    hnb_recs = struct.pack("<HHHHHHHH", 0x8001, 500, 0x8002, 0x10A5, 300, 0xA661, 0x8004, 0)
+    src_file = tmp_path / "pua_batch.caj"
+    src_file.write_bytes(_make_native_doc(b"HN", hnb_recs, compact=True))
+
+    with BatchEngine(state_dir) as engine:
+        assert engine.get_settings().allow_damaged is False
+        engine.update_settings(
+            BatchSettings(font_dir=str(fdir), allow_damaged=True, concurrency=1)
+        )
+        added = engine.enqueue_files([src_file])
+        assert engine.wait_idle(timeout=15.0)
+        engine.start()
+        assert engine.wait_idle(timeout=15.0)
+        done = engine.get_job(added[0].id)
+        assert done is not None and done.status is JobStatus.COMPLETED
+        assert any("视觉替代渲染" in w for w in done.warnings)
+        assert done.warning_count >= 1
+        logs = engine.list_logs(done.id)
+        assert any(entry.level == "WARN" and "视觉替代渲染" in entry.message for entry in logs)
+
+    # Confirm `allow_damaged` persists across SQLite reopen.
+    with BatchEngine(state_dir) as reopened:
+        assert reopened.get_settings().allow_damaged is True

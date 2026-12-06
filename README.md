@@ -48,7 +48,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.ps1 
 - 桌面窗口模式：`uv run python -m caj2pdf_py gui`
 - 浏览器服务模式：`uv run python -m caj2pdf_py web [--host 127.0.0.1] [--port 8765] [--password 访问口令]`
 
-支持批量添加文件或文件夹、自动识别文档格式与页数、SQLite 本地队列持久化、暂停/取消/失败重试、输出命名与重名策略、深浅色主题切换，以及局域网访问口令、上传大小上限和文件保留天数控制。浏览器模式下支持带口令鉴权的单文件下载（保留中文文件名）与「打包下载全部 PDF (.zip)」（自动重名消歧并清理临时压缩包）。
+支持批量添加文件或文件夹、自动识别文档格式与页数、SQLite 本地队列持久化、暂停/取消/失败重试、输出命名与重名策略、损坏 CAJ 页空白替代开关（`--allow-damaged`）、转换告警日志记录、深浅色主题切换，以及局域网访问口令、上传大小上限和文件保留天数控制。浏览器模式下支持带口令鉴权的单文件下载（保留中文文件名）与「打包下载全部 PDF (.zip)」（自动重名消歧并清理临时压缩包）。
 
 ## 检查文档（inspect 命令）
 
