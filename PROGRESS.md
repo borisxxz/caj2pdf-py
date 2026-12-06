@@ -12,11 +12,12 @@
 ## 常用命令
 
 ```text
-uv run python -m caj2pdf_py convert INPUT -o OUTPUT [--no-bookmarks] [--allow-damaged] [--ttkn-response-file FILE] [-f|--force]  转换文档为 PDF
+uv run python -m caj2pdf_py convert INPUT -o OUTPUT [--fonts DIR_OR_PACK] [--font-<role> FILE[#N]] [--font-embedding subset|full] [--no-system-fonts] [--no-bookmarks] [--allow-damaged] [--ttkn-response-file FILE] [-f|--force]  转换文档为 PDF
 uv run python -m caj2pdf_py gui                                    启动桌面窗口界面（pywebview + NiceGUI）
 uv run python -m caj2pdf_py web [--port 8765] [--password 口令]    启动浏览器界面服务
 uv run python -m caj2pdf_py inspect 文件路径 [--json] [--bookmarks] [--pages]   检查一个文档
-uv run pytest -q                                  快速测试（约 60 秒）
+uv run pytest -q                                  快速测试（约 77 秒）
+uv run pytest -m full -q tests/acceptance/test_stage7_native_text.py  6 份原生文字页（C8/HN-B）+ 2 份图像型 C8 完整验收（约 16 秒，需本机 CAJViewer 字体）
 uv run pytest -m full -q tests/acceptance/test_stage3_convert.py  21 份 HN-A/C8 图像样本完整转换验收（约 8 分钟；单跑 4 份 JBIG2 约 3 分钟）
 uv run pytest -m full -q tests/acceptance/test_jbig1_oracle.py    1,400 张黑白图像的完整验收（约 32 秒）
 uv run pytest -m full -q tests/unit/test_hnc8_jpeg.py             JPEG 扫描的完整比对（约 30 秒）
@@ -172,16 +173,56 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
   - 独立 Rust 对照复核（`Stage 6 CAJ Parity Reviewer`）确认 14 个文件对零差异，并修复所报 1 项高优先级（`xref.py` 稀疏密集 xref 改为 O(1) 内存流式写出）、2 项中优先级（`stream_substitution._inflate` 多步尾字节不重复扣除 `unconsumed_tail`、`fragment._build_outline_nodes` 拒绝负 `depth`）及低优先级项（`fragment_scan._index_object` 重复键上限顺序、`fragment.py` 64 位 `size_of` 常量与空 `kid_buf` 写入、`metadata.py` 每次重新读取 `source.size()`、`cli.py` 逐行忽略告警写错、`empty_form.__all__` 与 docstring），补齐 3 个回归测试。
   - 最终验证：`ruff check .` 全通过、`mypy`（87 个源文件）0 问题、完整快速测试 **`839 passed, 31 deselected`（62.03s）**。
 
+## 阶段 7：C8 / HN-B 原生文字页、OpenType 字体嵌入与 C8 URI 链接
+
+状态：已完成（2026-12-06，待用户检查点确认排版质量）。
+
+- 已解决的遗留事项（对应 `HANDOVER.md` §8）：
+  - 彻底移除 `core/hnc8/structure.py` 中约 320 行阶段 1 临时原生文本框架解析代码，`inspect_text` 直接复用正式模块 `core/hnc8/native.py`。
+- 新增与更新模块（**零内嵌字体字节、零内嵌样例文件**）：
+  - `core/pdf/font/`（7 个纯 Python 标准库模块，无需 `fontTools` 参与运行时子集化）：
+    - `tables.py`：8 张 OpenType 元数据表（`head`、`hhea`、`maxp`、`cmap` 0/4/6/10/12/13、`hmtx`、`OS/2`、`post`、`name`）按需解析，对齐 `xberg-ttf-parser` 1.1.0。
+    - `encoding.py`：`GlyphCharacters`、`CharacterMap`（精确模拟 Rust 2 的幂扩容分配计数 `8/2` 字节）。
+    - `bands.py`：`detect_horizontal_bands` / `rectangles`（检测 `1..=8` 条无提示全 em 不相交水平矩形装饰线轮廓）。
+    - `subset.py`：TrueType 子集化（复合字形闭包重映射、4 字节对齐、快速 `Measure` 校验和、`0xB1B0AFBA` 全局校验、确定性 6 字母 SHA-256 `TAG+name`）。
+    - `full.py`：完整 TrueType 嵌入（单字体原样复制与 TTC 选面重打包并剔除 `DSIG`、两遍 `same_overlap` + SHA-256 TOCTOU 防篡改）。
+    - `cff.py`：CID-keyed CFF1 子集化与 Type 2 charstring 去子程序化（`MAX_SUBR_DEPTH=10`、`MAX_STACK=48`、`MAX_CHARSTRING_BYTES=256 KiB`）。
+    - `__init__.py`：`OpenTypeFont`、`FontEmbedding`、`FontGlyph`、`OS/2.fsType` 嵌入权限与 PostScript 名称校验。
+  - `core/pdf/`（`document_text.py`、`document_links.py`、`document.py`、`__init__.py`）：
+    - `Type0`/`CIDFontType2`/`CIDFontType0`、`FontFile2`/`FontFile3`、`CIDToGIDMap`、共享 `/CajUnicode`（排除代理区 `D800–DFFF`）与每字体 `/CajMappedUnicode`（支持辅助平面 UTF-16BE）、256-CID `/W` 宽度数组、`FontDescriptor`。
+    - `ContentPageWriter`（普通/映射/替换/别名/装饰 `/Artifact BMC` 字形、`substituted_glyphs` 计数、内联图像、`bilevel_overlay` `/ExtGState /BM /Multiply`、线段、折线描边与多边形填充）。
+    - `LinkAnnotation` 与 `write_link_annotations`（`MAX_LINKS=8192`、`MAX_URI_BYTES=4096`、Form XObject `/AP /N` 显式填充虚点线、`ASCII` 大写十六进制 `/URI <...>`）。
+  - `core/hnc8/`（`native.py`、`native_glyphs.py`、`appinfo.py`、`appinfo_links.py`、`placement.py`、`native_page.py`、`compose_native.py`、`structure.py`、`__init__.py`）与 `core/bookmarks.py`（`decode_gb18030_two_byte`，23,940 个双字节码位与 Rust 零差异）：
+    - 完整原生记录分帧与模式 0/2 字符/图像坐标解码、字形别名校验与二分查找、C8 附加信息全 XML 预扫描与 URI 链接解析（传播 `Cancelled`/`UnsupportedFormat`，其余缺陷降级为 `IGNORED`）。
+    - C8 模式 2 与 HN-B 模式 0/2 经验排版几何与页面写出（含 `0xA661`/`U+E6C7 -> U+0403` `ActualText` 视觉替代、`8090` 根号折线、`8006–8008` 127 灰细线、`8010` 水平条带拉伸与平铺花边、内联图像 Type-0/1/2/3 与 HN-B 仅允许 Type-2/Type-3 守卫、C8 `/Info` `CNKI_DOI`/`CNKI_URL`）。
+    - 纯图像型 HN/C8 文档即使传入外部字体也走原图像路由，输出逐字节一致。
+  - `core/bundled_fonts.py` & `core/convert.py`：仅移植参考项目已测量的预设元数据/校验和/别名表（`MODE0` 12 条、`MODE2` 441 条、`SYMBOLS` 21 条、`ORNAMENTS` 4 条、`PACK_SIZE=61,493,200` 与 `PACK_SHA256`）；严格 `configure_bundled_fonts` 保留 `FULL` 默认值，新增 `configure_cajviewer_fonts` 严格按大小校验 10 个 `HG*_CNKI` 角色并允许本机补丁版 Windows `simsun.ttc` 担任角色 10（无别名/符号/装饰项绑定）。
+  - `fonts.py`、`cli.py`、`batch/engine.py`、`batch/models.py`、`__init__.py`：
+    - 支持 `--fonts`/`--font-dir`（支持 `caj2pdf-fonts-v1.bin` 外置包、CAJViewer `Resource/cajfonts` 目录或 `cjk.*`/`latin.*` 角色目录）、全部 11 个 `--font-<role> FILE[#N]`、`--font-embedding <subset|full>`（目录/CLI/批处理默认 `subset`，约 300 KB/篇；传 `full` 可逐字形完整嵌入）、`--font-glyph`、`--decoration-char`/`--decoration-glyph`/`--decoration-font-identity`、`--symbol-glyph`/`--symbol-font-identity`、`--no-system-fonts` 与 `CAJ2PDF_FONT_DIRS` 环境变量自动探测。
+    - `detect_default_font_dir()` 校验全部 10 个 `HG*_CNKI` 文件；打开的字体句柄全程受 `os.path.samestat` 防覆盖保护（含 `--force`）；`substituted_glyphs > 0` 时输出与参考项目逐字一致的标准错误警告并保持退出码 `0`；批处理 `default_converter` 自动接入 `settings.font_dir`。
+- 验收与复核结果（对照 `caj2pdf-rust` v0.8.1 `@ 5d5b3e4`）：
+  - 本机实测全部 **6 份延后原生文字样本（3 份 C8 + 3 份 HN-B，共 29 页）+ 2 份图像型 C8 样本**（`tests/acceptance/test_stage7_native_text.py -m full`，`8 passed in 15.75s`），`PdfIndex.open` 复索引均为 0 修复项，`pypdf` 与 `pypdfium2` 文字提取、页数、字形数、内联图像数、URI 链接数全部精确一致：
+    - `issue-100`（`3f3b9b57d692`，HN-B 12B 模式 2）：4 页，5,969 字形，0 链接，329,103 B
+    - `issue-63`（`63870d12f206`，HN-B 20B 模式 0）：4 页，7,929 字形，0 链接，319,097 B
+    - `issue-65`（`e1b17805a87f`，HN-B 20B 模式 2）：6 页，8,084 字形，2 JPEG，0 链接，1,196,014 B
+    - `issue-66`（`90e7b47716c3`，C8 20B 模式 2）：6 页，6,638 字形（+ 第 6 页 45 枚 `>>>` 平铺花边），2 Type-0 + 1 Type-3 JBIG2，23 条 URI 链接 `[13,1,1,1,0,7]`，`CNKI_DOI`/`CNKI_URL` 完整，子集 299,874 B；`FULL` 模式独立冒烟产出 **21,821,382 B**（对照 Rust 参考 **21,821,487 B**，仅 105 B zlib 后端差异）
+    - `issue-90/4-[21]`（`1b9aa912e0bc`，C8 20B 模式 2）：4 页，6,579 字形，7 Type-0 + 1 JPEG，0 链接，445,356 B
+    - `issue-90/4-[24]`（`03770ea1cdeb`，C8 20B 模式 2）：5 页，7,721 字形，9 Type-0 + 2 JPEG，0 链接，738,059 B
+    - `issue-33`（`35951c377579`，2,763,182 B）与 `issue-58`（`8974d024e0cb`，368,019 B）：带字体/CLI `--fonts` 转换结果与无字体转换**逐字节一致**。
+  - 至此 56 份矩阵样本中 **全部 49 份受支持格式样本（19 HN-A + 3 HN-B + 5 C8 + 17 CAJ + 3 KDH + 2 PDF）** 均已打通转换（仅 `issue-39` 需 `--allow-damaged` 替换 4 页损坏页，其余 7 份为 `TEB`）。
+  - 目视抽检 9 张 120 DPI 渲染图（`issue-100` p1、`issue-63` p1、`issue-65` p1、`issue-66` p1/p3/p6、`issue-90/4-[21]` p1/p2、`issue-90/4-[24]` p1）：宋/黑/楷/拉丁字体、数学根号与希腊字母、内联 JBIG1/JBIG2 图表、虚点线 URI 链接下划线与 `>>>` 平铺花边均清晰无乱码。
+  - 独立只读对照复核（`Stage 7 Native Text Parity Reviewer`）：0 项 Critical，AST 与非文本扫描确认零嵌入字体/样例；修复所报全部 **3 项 High**（HN-B 拒绝 Type-0/Type-1 图像记录、`--fonts` 预设遇纯图像 HN/C8 保持逐字节一致且遇非 HN/C8 返回退出码 1、不完整 CAJViewer 目录自动探测不误报退出码 2）、**Medium**（`tables.py` 与 `xberg-ttf-parser` 10 项细节、`FILE#N` 字面文件名优先、CLI 重复/前置/退出码/解析规则与 `CAJ2PDF_FONT_DIRS` 支持；`SUBSET` 作为 CLI/目录默认嵌入模式保留为有意识的体积优化，显式 `--font-embedding full` 对齐 Rust `FULL`）及主要 **Low**（IEEE-754 远离零半入、`BaseException` 句柄释放、拒绝孤立代理码点、重复 `symbol_glyphs` 取首项、`italicAngle` `f32` 格式、`_SIZE_OF_FONT_OBJECT = 56`、`-o .` 防 `ValueError` 与过时文档字符串），补齐回归单测。
+  - 最终验证（全部在最后一次代码修改后执行）：`ruff check .` 全通过、`mypy`（103 个源文件）0 问题、完整快速测试 **`873 passed, 39 deselected`（77.07s）**、Stage 7 真实样本验收 **`8 passed`（15.75s）**。
+
 ## 留到后续阶段处理的事项
 
 详细的说明见 `HANDOVER.md` 第 8 节。
 
-- `core/hnc8/structure.py` 中仍保留原生文本记录（`native.rs`）的临时框架解析代码，待阶段 7 建立正式原生文本模块后替换。
-- C8 / HN-B 原生文字页与 C8 URI 链接尚未实现（阶段 7，影响 6 份 HN/C8 样本；本机已检测到 `CAJViewer9.0/Resource/cajfonts` 全部 9 个 `HG*_CNKI` 字体与 Windows 系统字体）。
+- 跨平台通用系统字体 PostScript 名扫描（`caj2pdf-rust` `system_fonts.rs`，用于在未安装 CAJViewer 时扫描系统 `SimSun`/`Times New Roman` 等回退字体）暂未移植；当前支持 Windows `TTKN\CAJViewer*\Resource\cajfonts` 自动探测、`CAJ2PDF_FONT_DIRS` 环境变量以及显式 `--fonts`/`--font-<role>` 参数。
 - 压缩数据损坏时，报错的位置和具体原因可能与参考项目不同（使用了不同的解码库）。
 - `pyproject.toml` 的作者字段保留现有配置（`Boris007 <450118331@qq.com>`）。
 
 ## 下一步
 
-1. **阶段 7**：C8 / HN-B 原生文字页与 C8 URI 链接（接入外部 CAJViewer / Windows 字体）。
-2. **阶段 8**：Windows 打包（安装程序与便携 zip）及 20 份样本端到端安装/卸载验证。
+1. **阶段 7 检查点**：等待用户抽检原生文字页 PDF 排版效果并确认。
+2. **阶段 8**：Windows 打包（安装程序与便携 zip，无需预装 Python）、浏览器下载体验、简明使用说明及 20 份样本端到端安装/卸载验证。

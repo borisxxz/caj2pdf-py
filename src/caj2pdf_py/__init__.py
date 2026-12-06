@@ -1,19 +1,22 @@
 """caj2pdf-py: convert CNKI CAJ-family documents to PDF.
 
 Converts PDF (including measured TTKN response-auth files), CAJ, KDH, and
-image-based HN and C8 documents to PDF (`convert`, `convert_with_ttkn_response`)
-and inspects bounded metadata (`inspect`, `index_pdf`, `read_outline`).  The CLI
-(`python -m caj2pdf_py`) exposes `convert`, `inspect`, `gui`, and `web`
-subcommands.
+HN/C8 (image and native text pages with external OpenType fonts) documents to
+PDF (`convert`, `convert_with_ttkn_response`) and inspects bounded metadata
+(`inspect`, `index_pdf`, `read_outline`).  The CLI (`python -m caj2pdf_py`)
+exposes `convert`, `inspect`, `gui`, and `web` subcommands.
 """
 
 from .core.convert import (
     ConversionReport,
     ConvertOptions,
+    Fonts,
     ImageCounts,
     OmittedPage,
     convert,
     convert_with_ttkn_response,
+    native_font_mode,
+    needs_fonts,
 )
 from .core.detect import InputFormat
 from .core.error import Caj2pdfError
@@ -29,7 +32,7 @@ from .core.inspect import (
     read_outline,
 )
 from .core.limits import Limits
-from .core.pdf import TtknResponse
+from .core.pdf import FontEmbedding, OpenTypeFont, TtknResponse
 
 __all__ = [
     "Bookmark",
@@ -37,11 +40,14 @@ __all__ = [
     "ConversionReport",
     "ConvertOptions",
     "DocumentInfo",
+    "FontEmbedding",
+    "Fonts",
     "ImageCounts",
     "InputFormat",
     "InspectOptions",
     "Limits",
     "OmittedPage",
+    "OpenTypeFont",
     "PageVisitor",
     "Structure",
     "TtknResponse",
@@ -52,5 +58,7 @@ __all__ = [
     "index_pdf",
     "inspect",
     "inspect_pages",
+    "native_font_mode",
+    "needs_fonts",
     "read_outline",
 ]

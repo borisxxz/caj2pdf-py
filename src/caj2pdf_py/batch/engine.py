@@ -10,9 +10,9 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
-from ..core.convert import ConvertOptions, convert
+from ..core.convert import ConvertOptions, convert, native_font_mode
 from ..core.detect import InputFormat, Progress
-from ..core.error import Caj2pdfError, ErrorKind, OperationCancelledError, unsupported
+from ..core.error import Caj2pdfError, ErrorKind, OperationCancelledError, invalid, unsupported
 from ..core.inspect import (
     ApplicationInfoStatus,
     DocumentInfo,
@@ -23,6 +23,8 @@ from ..core.inspect import (
 )
 from ..core.iosrc import Cancellation, EventCancellation, FileSource
 from ..core.limits import Limits
+from ..core.pdf import FontEmbedding
+from ..fonts import FontLoadError, OpenedFonts, open_fonts_from_dir
 from .models import (
     BatchSettings,
     ConflictPolicy,
@@ -73,6 +75,7 @@ def default_converter(
     on_progress: ProgressCallback,
     *,
     keep_bookmarks: bool = True,
+    font_dir: str = "",
 ) -> None:
     """Convert `job.source_path` into `temp_path` via `core.convert.convert`."""
     if cancellation.is_cancelled():
@@ -82,14 +85,41 @@ def default_converter(
         reason = "target-descriptor" if fmt is InputFormat.CAA else "not-implemented"
         raise unsupported(0, f"conversion unavailable ({reason})")
     progress = _EngineProgress(cancellation, on_progress)
-    with FileSource(job.source_path) as source, open(temp_path, "wb") as sink:
-        convert(
-            source,
-            sink,
-            limits,
-            progress,
-            ConvertOptions(include_bookmarks=keep_bookmarks),
-        )
+    opened_fonts: OpenedFonts | None = None
+    try:
+        with FileSource(job.source_path) as source, open(temp_path, "wb") as sink:
+            if fmt in (InputFormat.HN, InputFormat.C8):
+                mode = native_font_mode(source, limits, progress)
+                if mode in (0, 2):
+                    cleaned = font_dir.strip()
+                    if not cleaned:
+                        raise invalid(
+                            "原生文字页需要外部字体目录（如 CAJViewer 的 Resource\\cajfonts），"
+                            "请在设置中配置字体目录"
+                        )
+                    try:
+                        opened_fonts = open_fonts_from_dir(
+                            Path(cleaned),
+                            mode,
+                            limits,
+                            cancellation,
+                            embedding=FontEmbedding.SUBSET,
+                        )
+                    except FontLoadError as exc:
+                        raise invalid(f"外部字体加载失败：{exc.message}") from exc
+            convert(
+                source,
+                sink,
+                limits,
+                progress,
+                ConvertOptions(
+                    include_bookmarks=keep_bookmarks,
+                    fonts=None if opened_fonts is None else opened_fonts.fonts,
+                ),
+            )
+    finally:
+        if opened_fonts is not None:
+            opened_fonts.close()
 
 
 def _parse_format(name: str | None) -> InputFormat | None:
@@ -687,6 +717,7 @@ class BatchEngine:
                     cancellation,
                     report_progress,
                     keep_bookmarks=settings.keep_bookmarks,
+                    font_dir=settings.font_dir,
                 )
             else:
                 self._converter(

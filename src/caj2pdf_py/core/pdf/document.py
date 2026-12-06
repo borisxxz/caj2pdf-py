@@ -24,6 +24,18 @@ from ..iosrc import (
     read_exact_at,
 )
 from ..limits import Limits
+from .document_links import LinkAnnotation
+from .document_text import (
+    MAX_PAGE_FONTS,
+    ContentPageWriter,
+    Deflate,
+    FontObject,
+    PendingFont,
+    embed_font_with_embedding,
+    ensure_fonts_embedded,
+    register_font,
+)
+from .font import FontEmbedding, OpenTypeFont
 from .outline import BookmarkView, OutlineBuilder, write_utf16be_hex_string
 from .types import MAX_PDF_INTEGER, ObjectId
 from .writer import PdfWriter
@@ -199,31 +211,39 @@ def _expand_scientific_repr(raw: str) -> str:
     return f"{sign}{digits[:decimal_pos]}.{digits[decimal_pos:]}"
 
 
+def format_decimal(raw_val: float) -> str:
+    """Format one PDF content/descriptor float without exponent or trailing `.0`."""
+    val = float(raw_val)
+    if val == 0.0:
+        return "0"
+    rep = repr(val)
+    if "e" in rep or "E" in rep:
+        return _expand_scientific_repr(rep)
+    if rep.endswith(".0"):
+        return rep[:-2]
+    return rep
+
+
+def format_decimals(values: Sequence[float]) -> str:
+    """Validate and format space-separated PDF floats (`decimals`, `document.rs:1098-1112`)."""
+    tokens: list[str] = []
+    for raw_val in values:
+        val = float(raw_val)
+        if not math.isfinite(val) or abs(val) > float(MAX_PDF_INTEGER):
+            raise invalid(
+                "PDF matrix components must be finite with magnitude at most 2147483647"
+            )
+        tokens.append(format_decimal(val))
+    return " ".join(tokens)
+
+
 def format_matrix_decimals(
     matrix: tuple[float, float, float, float, float, float],
 ) -> str:
     """Format 6 affine CTM floats without exponents (`decimals`, `document.rs:1098-1112`)."""
     if len(matrix) != 6:
         raise invalid("PDF matrix must contain 6 components")
-    tokens: list[str] = []
-    for raw_val in matrix:
-        val = float(raw_val)
-        if not math.isfinite(val) or abs(val) > float(MAX_PDF_INTEGER):
-            raise invalid(
-                "PDF matrix components must be finite with magnitude at most 2147483647"
-            )
-        if val == 0.0:
-            tokens.append("0")
-            continue
-        rep = repr(val)
-        if "e" in rep or "E" in rep:
-            expanded = _expand_scientific_repr(rep)
-            tokens.append(expanded)
-        elif rep.endswith(".0"):
-            tokens.append(rep[:-2])
-        else:
-            tokens.append(rep)
-    return " ".join(tokens)
+    return format_decimals(matrix)
 
 
 class BilevelImageWriter:
@@ -337,8 +357,12 @@ class PdfDocument(BookmarkVisitor):
         self._page_ids: list[ObjectId] = []
         self._page_ids_capacity: int = 0
         self._pages_written: int = 0
+        self._substituted_glyphs: int = 0
         self._outline = OutlineBuilder()
         self._input_bytes_read = ByteCounter(0)
+        self._fonts: list[PendingFont] = []
+        self._to_unicode: ObjectId | None = None
+        self._deflate: Deflate | None = None
         self._image_page_failed = False
 
     @property
@@ -495,6 +519,74 @@ class PdfDocument(BookmarkVisitor):
         self._image_page_failed = False
         return index
 
+    # --- Fonts & Mixed Content Pages ---
+
+    def add_font(self, font: OpenTypeFont) -> FontObject:
+        """Register a BMP Unicode-CID OpenType font (`document/text.rs:168-170`)."""
+        return register_font(self, font, mapped=False)
+
+    def add_mapped_font(self, font: OpenTypeFont) -> FontObject:
+        """Register an explicitly `(glyph, text)`-mapped font (`document/text.rs:179-184`)."""
+        return register_font(self, font, mapped=True)
+
+    def embed_font(self, handle: FontObject, font: OpenTypeFont) -> None:
+        """Embed a subset of glyphs drawn with `handle` (`document/text.rs:273-279`)."""
+        self.embed_font_with_embedding(handle, font, FontEmbedding.SUBSET)
+
+    def embed_font_with_embedding(
+        self,
+        handle: FontObject,
+        font: OpenTypeFont,
+        embedding: FontEmbedding,
+    ) -> None:
+        """Embed `handle` as a subset or complete TrueType program."""
+        embed_font_with_embedding(self, handle, font, embedding)
+
+    def begin_content_page(
+        self,
+        page: PageSpec,
+        fonts: Sequence[FontObject],
+        images: Sequence[ImageObject],
+    ) -> ContentPageWriter:
+        """Open an incrementally drawn mixed-content page (`document/text.rs:486-528`)."""
+        self._ensure_intact()
+        self._writer.ensure_idle()
+        w_str = format_page_dimension(page.width_points)
+        h_str = format_page_dimension(page.height_points)
+        if len(fonts) > MAX_PAGE_FONTS or len(images) > MAX_PAGE_IMAGE_PLACEMENTS:
+            raise invalid("too many resources for a PDF content page")
+        for font in fonts:
+            if self._get_pending_font(font).embedded:
+                raise invalid("PDF font subset is already embedded")
+        self._check_next_page()
+        deflate = self._take_deflate()
+        self._reserve_page_index_slot()
+        self._prepare_page_objects(extra_objects=0)
+        self._image_page_failed = True
+        self._ensure_leaf()
+        content_id = self._writer.reserve_object()
+        length_id = self._writer.reserve_object()
+        page_id = self._writer.reserve_object()
+        self._writer.begin_stream(content_id, length_id, b"/Filter /FlateDecode")
+        return ContentPageWriter(
+            self, fonts, images, w_str, h_str, content_id, page_id, deflate
+        )
+
+    def _get_pending_font(self, handle: FontObject) -> PendingFont:
+        if handle.slot < 0 or handle.slot >= len(self._fonts):
+            raise invalid("PDF font was not added to this document")
+        pending = self._fonts[handle.slot]
+        if pending.ids[4] != handle.object_id:
+            raise invalid("PDF font was not added to this document")
+        return pending
+
+    def _take_deflate(self) -> Deflate:
+        if self._deflate is not None:
+            deflate = self._deflate
+            self._deflate = None
+            return deflate
+        return Deflate(self._writer.limits)
+
     # --- Bookmarks ---
 
     def add_bookmark(self, bookmark: Bookmark) -> None:
@@ -521,13 +613,13 @@ class PdfDocument(BookmarkVisitor):
         self, info: Sequence[tuple[str, str | None]]
     ) -> PdfWriteSummary:
         """Finalize `/Pages`, `/Outlines`, `/Catalog`, optional `/Info`, and `xref`."""
-        self._ensure_intact()
-        self._outline.ensure_intact()
-        self._writer.ensure_idle()
-
         for key, _ in info:
             if not key or _INFO_KEY_RE.fullmatch(key) is None:
                 raise invalid("PDF Info key must be a plain ASCII name")
+        self._ensure_intact()
+        self._outline.ensure_intact()
+        self._writer.ensure_idle()
+        ensure_fonts_embedded(self._fonts)
         if self._pages_written == 0:
             raise invalid("PDF document requires at least one page")
 
@@ -565,7 +657,7 @@ class PdfDocument(BookmarkVisitor):
             input_bytes_read=self._input_bytes_read.value,
             output_bytes_written=total_bytes,
             pages_converted=self._pages_written,
-            substituted_glyphs=0,
+            substituted_glyphs=self._substituted_glyphs,
             bookmarks_written=self._outline.written,
         )
 
@@ -742,18 +834,24 @@ class PdfDocument(BookmarkVisitor):
 __all__ = [
     "DEFLATE_CHUNK_BYTES",
     "DEFLATE_RESERVATION_BYTES",
+    "MAX_PAGE_FONTS",
     "MAX_PAGE_IMAGE_PLACEMENTS",
     "MAX_TREE_PAGES",
     "PAGE_TREE_FANOUT",
     "BilevelImageSpec",
     "BilevelImageWriter",
+    "ContentPageWriter",
+    "FontObject",
     "ImageEncoding",
     "ImageObject",
     "ImagePlacement",
     "ImageSpec",
+    "LinkAnnotation",
     "PageSpec",
     "PdfDocument",
     "PdfWriteSummary",
+    "format_decimal",
+    "format_decimals",
     "format_matrix_decimals",
     "format_page_dimension",
 ]

@@ -2,7 +2,8 @@
 
 Ports the argument rules, input opening, diagnostics, warning flow, and
 cooperative cancellation of `caj2pdf-rust` (`crates/caj2pdf-cli/src/`, MIT
-licence).  This build converts image-based HN and C8 documents (`convert`),
+licence).  This build converts PDF, CAJ, KDH, HN (HN-A/HN-B), and C8 documents
+(`convert`, including native-text pages with external fonts and C8 URI links),
 inspects recognized document metadata (`inspect`), and launches the desktop
 (`gui`) or browser (`web`) NiceGUI batch workspace.
 
@@ -29,10 +30,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, cast
 
-from .core.convert import ConvertOptions, convert, convert_with_ttkn_response
-from .core.detect import InputFormat, Progress
+from .batch.models import detect_default_font_dir
+from .core.convert import (
+    FONTS_REQUIRE_HNC8,
+    ConvertOptions,
+    convert,
+    convert_with_ttkn_response,
+    native_font_mode,
+)
+from .core.detect import InputFormat, Progress, detect_source
 from .core.error import Caj2pdfError, invalid
 from .core.hnc8 import ImageRecord, PageRecord, TextStructure
+from .core.hnc8.native_glyphs import MAX_NATIVE_FONT_GLYPHS
 from .core.inspect import (
     DocumentInfo,
     InspectOptions,
@@ -46,7 +55,17 @@ from .core.inspect import (
 )
 from .core.iosrc import ByteSink, Cancellation, FileSource
 from .core.limits import Limits
-from .core.pdf import TtknResponse
+from .core.pdf import FontEmbedding, TtknResponse
+from .fonts import (
+    FONT_ROLE_NAMES,
+    CliFontSpec,
+    FontLoadError,
+    OpenedFonts,
+    find_env_font_dir,
+    is_preset_font_source,
+    open_cli_fonts,
+    open_fonts_from_dir,
+)
 
 __all__ = [
     "EXIT_CANCELLED",
@@ -82,7 +101,8 @@ COPY_CHUNK = 64 * 1024
 
 TOP_USAGE = (
     "usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [--allow-damaged]"
-    " [-f|--force] [--ttkn-response-file FILE]\n"
+    " [-f|--force] [--fonts DIR] [--font-embedding subset|full]"
+    " [--ttkn-response-file FILE]\n"
     "       caj2pdf inspect INPUT [--json] [--bookmarks] [--pages]\n"
     "       caj2pdf gui [--data-dir DIR]\n"
     "       caj2pdf web [--host HOST] [--port PORT] [--no-open] [--data-dir DIR] [--password PWD]"
@@ -91,29 +111,42 @@ TOP_USAGE = (
 ABOUT = """Convert and inspect CNKI CAJ-family documents via CLI, desktop window or web UI.
 
 This build converts PDF (including measured TTKN response-auth files), CAJ, KDH,
-and image-based HN and C8 documents to PDF, recognizes CAJ, KDH, PDF, HN, C8,
-NH, TEB and CAA inputs, and reads the metadata of PDF, CAJ, KDH, HN and C8
-documents and the outline of CAJ and HN-A documents.
+and HN/C8 (image and native text pages with external OpenType fonts) documents
+to PDF, recognizes CAJ, KDH, PDF, HN, C8, NH, TEB and CAA inputs, and reads the
+metadata of PDF, CAJ, KDH, HN and C8 documents and the outline of CAJ and HN-A
+documents.
 
 Exit status: 0 on success, 3 when --allow-damaged replaces pages,
 2 for invalid arguments, 1 for other failures."""
 
 CONVERT_HELP = """Convert a supported document to PDF
 
-Usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [--allow-damaged]
-                       [-f|--force] [--ttkn-response-file FILE]
+Usage: caj2pdf convert INPUT -o OUTPUT [OPTIONS]
 
 Arguments:
   INPUT   Source document (- for standard input)
 
 Options:
-  -o, --output FILE               Output PDF path
-      --no-bookmarks              Omit document bookmarks
-      --allow-damaged             Replace damaged CAJ pages with blanks; exit 3 if any
-      --ttkn-response-file FILE   Read case-sensitive 32-hex TTKN response from FILE
-  -f, --force                     Overwrite an existing output file
-  -h, --help                      Print help
-  -V, --version                   Print version"""
+  -o, --output FILE                        Output PDF path
+      --no-bookmarks                       Omit document bookmarks
+      --allow-damaged                      Replace damaged CAJ pages with blanks; exit 3 if any
+      --ttkn-response-file FILE            Read case-sensitive 32-hex TTKN response from FILE
+      --fonts DIR                          External font directory (CAJViewer or role stems)
+      --font-cjk FILE[#N]                  Required CJK font when specifying individual roles
+      --font-latin FILE[#N]                Required Latin font when specifying individual roles
+      --font-<role> FILE[#N]               Optional role (alternate-latin, decoration, symbols,
+                                           latin-state3/28/31, cjk-sans, cjk-kai, cjk-system)
+      --font-embedding <subset|full>       Font embedding mode (default: subset)
+      --font-glyph ROLE:CHAR=GLYPH         Explicit BMP glyph alias (repeatable)
+      --decoration-char CHAR               Horizontal ornament alias (default: ►)
+      --decoration-glyph VALUE=CHAR        Explicit 8010 ornament alias (1, 2, 46, 117)
+      --decoration-font-identity NAME:HEX  Expected decoration font name and 8-hex checksum
+      --symbol-glyph CODE=CHAR             Explicit HN-B mode-0 symbol alias (4-hex code)
+      --symbol-font-identity NAME:HEX      Expected symbols font name and 8-hex checksum
+      --no-system-fonts                    Disable automatic local CAJViewer font discovery
+  -f, --force                              Overwrite an existing output file
+  -h, --help                               Print help
+  -V, --version                            Print version"""
 
 GUI_HELP = """Launch the desktop window (pywebview + NiceGUI)
 
@@ -184,7 +217,7 @@ class InspectCommand:
 
 @dataclass(frozen=True)
 class ConvertCommand:
-    """`caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [--allow-damaged] [-f|--force]`."""
+    """`caj2pdf convert INPUT -o OUTPUT [OPTIONS]`."""
 
     input: str
     output: str
@@ -192,6 +225,7 @@ class ConvertCommand:
     allow_damaged: bool = False
     force: bool = False
     ttkn_response_file: str | None = None
+    font_spec: CliFontSpec = CliFontSpec()
 
 
 @dataclass(frozen=True)
@@ -263,6 +297,16 @@ def _parse_convert(args: Sequence[str]) -> Command:
     allow_damaged = False
     force = False
     ttkn_response_file: str | None = None
+    fonts_dir: str | None = None
+    role_specs: list[tuple[str, str]] = []
+    embedding: FontEmbedding | None = None
+    glyph_aliases: list[str] = []
+    decoration_char: str | None = None
+    decoration_glyphs: list[str] = []
+    decoration_identity: str | None = None
+    symbol_glyphs: list[str] = []
+    symbol_identity: str | None = None
+    no_system_fonts = False
     positional_only = False
     index = 0
     while index < len(args):
@@ -306,6 +350,71 @@ def _parse_convert(args: Sequence[str]) -> Command:
                     )
                 ttkn_response_file = ttkn_path
                 continue
+            if name in ("--fonts", "--font-dir"):
+                if fonts_dir is not None:
+                    raise UsageError(f"option '{name}' was given more than once")
+                val, index = _consume_option_value(args, index, name, assigned, value)
+                if not val or val == "-":
+                    raise UsageError(f"{name} requires a nonempty directory path")
+                fonts_dir = val
+                continue
+            if name.startswith("--font-") and name[7:] in FONT_ROLE_NAMES:
+                role = name[7:]
+                if any(existing == role for existing, _ in role_specs):
+                    raise UsageError(f"option '{name}' was given more than once")
+                val, index = _consume_option_value(args, index, name, assigned, value)
+                if not val or val == "-":
+                    raise UsageError(f"{name} requires a nonempty file path, not standard input")
+                role_specs.append((role, val))
+                continue
+            if name == "--font-embedding":
+                if embedding is not None:
+                    raise UsageError("option '--font-embedding' was given more than once")
+                val, index = _consume_option_value(args, index, name, assigned, value)
+                if val == "subset":
+                    embedding = FontEmbedding.SUBSET
+                elif val == "full":
+                    embedding = FontEmbedding.FULL
+                else:
+                    raise UsageError(
+                        f"invalid value '{val}' for '--font-embedding' "
+                        "(expected 'subset' or 'full')"
+                    )
+                continue
+            if name == "--font-glyph":
+                val, index = _consume_option_value(args, index, name, assigned, value)
+                glyph_aliases.append(val)
+                continue
+            if name == "--decoration-char":
+                if decoration_char is not None:
+                    raise UsageError("option '--decoration-char' was given more than once")
+                decoration_char, index = _consume_option_value(args, index, name, assigned, value)
+                continue
+            if name == "--decoration-glyph":
+                val, index = _consume_option_value(args, index, name, assigned, value)
+                decoration_glyphs.append(val)
+                continue
+            if name == "--decoration-font-identity":
+                if decoration_identity is not None:
+                    raise UsageError("option '--decoration-font-identity' was given more than once")
+                decoration_identity, index = _consume_option_value(
+                    args, index, name, assigned, value
+                )
+                continue
+            if name == "--symbol-glyph":
+                val, index = _consume_option_value(args, index, name, assigned, value)
+                symbol_glyphs.append(val)
+                continue
+            if name == "--symbol-font-identity":
+                if symbol_identity is not None:
+                    raise UsageError("option '--symbol-font-identity' was given more than once")
+                symbol_identity, index = _consume_option_value(args, index, name, assigned, value)
+                continue
+            if name == "--no-system-fonts":
+                _refuse_attached_value(name, assigned, value)
+                no_system_fonts = True
+                index += 1
+                continue
             if name in ("-f", "--force"):
                 _refuse_attached_value(name, assigned, value)
                 force = True
@@ -323,6 +432,41 @@ def _parse_convert(args: Sequence[str]) -> Command:
         raise UsageError("empty path argument")
     if output is None:
         raise UsageError("missing --output FILE")
+    font_spec = CliFontSpec(
+        fonts_dir=fonts_dir,
+        role_specs=tuple(role_specs),
+        embedding=embedding,
+        glyph_aliases=tuple(glyph_aliases),
+        decoration_char=decoration_char,
+        decoration_glyphs=tuple(decoration_glyphs),
+        decoration_identity=decoration_identity,
+        symbol_glyphs=tuple(symbol_glyphs),
+        symbol_identity=symbol_identity,
+        no_system_fonts=no_system_fonts,
+    )
+    given_roles = {role for role, _ in role_specs}
+    if role_specs and fonts_dir is None and not {"cjk", "latin"}.issubset(given_roles):
+        raise UsageError(
+            "native C8/HN-B fonts require --font-cjk and --font-latin, or --fonts DIR"
+        )
+    if decoration_char is not None and "decoration" not in given_roles and fonts_dir is None:
+        raise UsageError("--decoration-char requires --font-decoration or --fonts DIR")
+    if symbol_glyphs and "symbols" not in given_roles and fonts_dir is None:
+        raise UsageError("--symbol-glyph requires --font-symbols or --fonts DIR")
+    if symbol_identity is not None and not symbol_glyphs:
+        raise UsageError("--symbol-font-identity requires --symbol-glyph")
+    if len(decoration_glyphs) > 4:
+        raise UsageError("--decoration-glyph accepts at most four entries")
+    if decoration_glyphs and "decoration" not in given_roles and fonts_dir is None:
+        raise UsageError("--decoration-glyph requires --font-decoration or --fonts DIR")
+    if decoration_identity is not None and not decoration_glyphs:
+        raise UsageError("--decoration-font-identity requires --decoration-glyph")
+    if len(glyph_aliases) > MAX_NATIVE_FONT_GLYPHS:
+        raise UsageError(f"too many --font-glyph entries (maximum {MAX_NATIVE_FONT_GLYPHS})")
+    if not font_spec.has_explicit_sources() and (
+        embedding is FontEmbedding.FULL or bool(glyph_aliases)
+    ):
+        raise UsageError("--font-embedding full and --font-glyph require --fonts or --font-*")
     return ConvertCommand(
         input=source,
         output=output,
@@ -330,6 +474,7 @@ def _parse_convert(args: Sequence[str]) -> Command:
         allow_damaged=allow_damaged,
         force=force,
         ttkn_response_file=ttkn_response_file,
+        font_spec=font_spec,
     )
 
 
@@ -539,9 +684,11 @@ class _Reported(Progress):
 
 
 def _describe(error: Caj2pdfError, progress: _Reported, empty: bool) -> str:
-    """The CLI wording of a core error (document.rs:49-61, with no refusal wording)."""
+    """The CLI wording of a core error (document.rs:49-61, 94-95)."""
     if progress.reported and progress.reported_format is None:
         return "input is empty" if empty else "unrecognized input format"
+    if error.reason == FONTS_REQUIRE_HNC8:
+        return "explicit native fonts require a C8 or HN-B document"
     return str(error)
 
 
@@ -764,7 +911,8 @@ def _run_convert(
     resp_handle: BinaryIO | None = None
     resp_close: Callable[[], None] | None = None
     ttkn_response: TtknResponse | None = None
-    tmp_path = out_path.with_name(f".{out_path.stem}.{uuid.uuid4().hex[:8]}.caj2pdf.tmp")
+    opened_fonts: OpenedFonts | None = None
+    tmp_path: Path | None = None
     try:
         if command.ttkn_response_file is not None:
             resp_label = f"'{command.ttkn_response_file}'"
@@ -778,20 +926,64 @@ def _run_convert(
             except InputFailure as error:
                 return _diagnose(stderr, error.message, EXIT_FAILURE)
 
-        target_err = _check_output_target(out_path, protected, force=command.force)
-        if target_err is not None:
-            return _diagnose(stderr, target_err, EXIT_FAILURE)
-
-        out_path.parent.mkdir(parents=True, exist_ok=True)
         progress = _Reported(cancellation)
         try:
             source = FileSource(handle)
         except Caj2pdfError as error:
             return _diagnose(stderr, f"cannot convert {name}: {error}", EXIT_FAILURE)
+
+        fspec = command.font_spec
+        try:
+            if fspec.has_explicit_sources():
+                detected = detect_source(source, limits, progress)
+                if detected is None:
+                    opened_fonts = None
+                elif detected.format not in (InputFormat.HN, InputFormat.C8):
+                    raise invalid(FONTS_REQUIRE_HNC8)
+                else:
+                    mode = native_font_mode(source, limits, progress)
+                    if (
+                        mode is None
+                        and fspec.is_preset_only()
+                        and fspec.fonts_dir is not None
+                        and is_preset_font_source(Path(fspec.fonts_dir))
+                    ):
+                        opened_fonts = None
+                    else:
+                        opened_fonts = open_cli_fonts(fspec, mode, limits, cancellation)
+                        protected.extend(opened_fonts.protected)
+            elif not fspec.no_system_fonts:
+                mode = native_font_mode(source, limits, progress)
+                if mode in (0, 2):
+                    auto_dir = find_env_font_dir() or detect_default_font_dir()
+                    if auto_dir:
+                        opened_fonts = open_fonts_from_dir(
+                            Path(auto_dir),
+                            mode,
+                            limits,
+                            cancellation,
+                            embedding=FontEmbedding.SUBSET,
+                            is_auto=True,
+                        )
+                        protected.extend(opened_fonts.protected)
+        except FontLoadError as error:
+            return _diagnose(
+                stderr,
+                error.message,
+                EXIT_USAGE if error.is_usage else EXIT_FAILURE,
+            )
+
+        target_err = _check_output_target(out_path, protected, force=command.force)
+        if target_err is not None:
+            return _diagnose(stderr, target_err, EXIT_FAILURE)
+
+        tmp_path = out_path.with_name(f".{out_path.stem}.{uuid.uuid4().hex[:8]}.caj2pdf.tmp")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
         with open(tmp_path, "wb") as out_file:
             opts = ConvertOptions(
                 include_bookmarks=command.bookmarks,
                 allow_damaged=command.allow_damaged,
+                fonts=None if opened_fonts is None else opened_fonts.fonts,
             )
             if ttkn_response is not None:
                 report = convert_with_ttkn_response(
@@ -819,6 +1011,15 @@ def _run_convert(
             write_warnings(stderr, info_for_warnings)
         except (OSError, ValueError):
             pass
+        if report.substituted_glyphs > 0:
+            sub_line = (
+                f"{PROGRAM}: warning: {report.substituted_glyphs} private-use glyph(s) rendered "
+                "with a visual substitute; original private-use codes retained in PDF ActualText\n"
+            )
+            try:
+                _write_all(stderr, sub_line.encode("utf-8"))
+            except (OSError, ValueError):
+                pass
         for omitted in report.omitted_pages:
             line = (
                 f"{PROGRAM}: warning: page {omitted.page_index + 1} replaced with a "
@@ -830,7 +1031,8 @@ def _run_convert(
                 pass
         return EXIT_PARTIAL if report.omitted_pages else EXIT_SUCCESS
     except Caj2pdfError as error:
-        tmp_path.unlink(missing_ok=True)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
         empty = False
         try:
             handle.seek(0, os.SEEK_END)
@@ -843,7 +1045,8 @@ def _run_convert(
             EXIT_FAILURE,
         )
     except OSError as error:
-        tmp_path.unlink(missing_ok=True)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
         return _diagnose(
             stderr,
             f"cannot write '{command.output}': {_io_error_text(error)}",
@@ -852,7 +1055,10 @@ def _run_convert(
     finally:
         if ttkn_response is not None:
             ttkn_response.clear()
-        tmp_path.unlink(missing_ok=True)
+        if opened_fonts is not None:
+            opened_fonts.close()
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
         if resp_close is not None:
             resp_close()
         close()

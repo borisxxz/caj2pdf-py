@@ -154,11 +154,15 @@ def detect_default_font_dir() -> str:
             for entry in subdirs:
                 if entry.name.upper().startswith("CAJVIEWER"):
                     candidates.append(entry / "Resource" / "cajfonts")
+    from ..core.bundled_fonts import RESOURCE_SPECS
+
+    required = {spec.filename.lower() for spec in RESOURCE_SPECS[:10]}
     for font_dir in candidates:
         try:
-            if font_dir.is_dir() and any(
-                (font_dir / name).is_file() for name in ("HGSS_CNKI.TTF", "HGSS_CNKI.ttf")
-            ):
+            if not font_dir.is_dir():
+                continue
+            present = {p.name.lower() for p in font_dir.iterdir() if p.is_file()}
+            if required.issubset(present):
                 return str(font_dir)
         except OSError:
             continue

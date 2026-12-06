@@ -33,6 +33,7 @@ __all__ = [
     "CountingVisitor",
     "MapPage",
     "decode_gb18030",
+    "decode_gb18030_two_byte",
     "page_number",
     "title_capacity",
 ]
@@ -73,6 +74,19 @@ def decode_gb18030(data: bytes) -> str | int:
         return data.decode("gb18030")
     except UnicodeDecodeError as error:
         return error.start
+
+def decode_gb18030_two_byte(lead: int, second: int) -> str | None:
+    """`gb18030::decode_two_byte`: decode one valid GB18030 two-byte pair, or `None`."""
+    if not (0x81 <= lead <= 0xFE):
+        return None
+    if not (0x40 <= second <= 0x7E or 0x80 <= second <= 0xFE):
+        return None
+    try:
+        text = bytes((lead, second)).decode("gb18030")
+    except UnicodeDecodeError:
+        return None
+    return text if len(text) == 1 else None
+
 
 BOOKMARK_RECORD_BYTES = 32
 """Memory the reference reserves per listed entry: `size_of::<Bookmark>()` on its

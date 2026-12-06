@@ -8,8 +8,8 @@ licence): the report types (`ApplicationInfo`, `ApplicationInfoDefect`,
 and the XML scanner (`scan`, `start_tag`, `decode_text`), whose error
 reasons are copied verbatim.  Two parts live elsewhere: the trailer locator
 (`application_info_trailer`, appinfo.rs:172-216) is ported in `structure.py`
-and reused here, and the link scanner of `appinfo/links.rs` serves native
-composition, which this build does not have.
+and reused here, and the link scanner of `appinfo/links.rs` lives in
+`appinfo_links.py` for C8 native-text composition.
 
 The Rust methods of `Hnc8Reader` become functions over the reader, using its
 source, limits and cancellation signal.  A defective package is a warning,
@@ -23,6 +23,7 @@ reported, come from Python's zlib backend and may differ from the reference
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, auto, unique
 from typing import cast
@@ -327,12 +328,39 @@ def _is_name_byte(character: str) -> bool:
     ) >= 0x80
 
 
-def _scan(data: bytes, loc: Location) -> ApplicationInfo:
-    """Extract the selected fields from a complete UTF-8 package (appinfo.rs:357-360).
+@dataclass(frozen=True, slots=True)
+class _StartEvent:
+    parents: list[str]
+    name: str
+    empty: bool
+    tag: str
 
-    Element nesting is checked; attributes are skipped after a quoting check;
-    declarations, unknown entities and text outside the root are rejected.
-    """
+
+@dataclass(frozen=True, slots=True)
+class _EndEvent:
+    path: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class _TextEvent:
+    path: list[str]
+    text: str
+
+
+_XmlEvent = _StartEvent | _EndEvent | _TextEvent
+
+
+def _scan(data: bytes, loc: Location) -> ApplicationInfo:
+    """Extract the selected fields from a complete UTF-8 package (appinfo.rs:357-360)."""
+    return _scan_with(data, loc, None)
+
+
+def _scan_with(
+    data: bytes,
+    loc: Location,
+    on_event: Callable[[_XmlEvent], None] | None,
+) -> ApplicationInfo:
+    """Scan a complete UTF-8 application-info XML package, optionally emitting events."""
 
     def bad(reason: str) -> Caj2pdfError:
         return loc.malformed(reason)
@@ -357,6 +385,8 @@ def _scan(data: bytes, loc: Location) -> ApplicationInfo:
                 _decode_text(text, capture[1], loc)
             elif not stack and any(not _is_space(char) for char in text):
                 raise bad("application-info XML: text outside the root element")
+            if on_event is not None:
+                on_event(_TextEvent(stack, text))
             rest = rest[end:]
         elif rest.startswith("<?"):
             end = rest.find("?>", 2)
@@ -377,8 +407,11 @@ def _scan(data: bytes, loc: Location) -> ApplicationInfo:
                 raise bad("application-info XML: unterminated character data")
             if not stack:
                 raise bad("application-info XML: character data outside the root element")
+            cdata = rest[len(_CDATA) : end]
             if capture is not None:
-                _push(capture[1], rest[len(_CDATA) : end], loc)
+                _push(capture[1], cdata, loc)
+            if on_event is not None:
+                on_event(_TextEvent(stack, cdata))
             rest = rest[end + 3 :]
         elif rest.startswith("<!"):
             raise bad("application-info XML: declarations are not accepted")
@@ -389,6 +422,8 @@ def _scan(data: bytes, loc: Location) -> ApplicationInfo:
             name = rest[2:end].rstrip(" \t\r\n")
             if not stack or stack[-1] != name:
                 raise bad("application-info XML: end tag does not match the open element")
+            if on_event is not None:
+                on_event(_EndEvent(stack))
             stack.pop()
             root_closed = not stack
             if capture is not None:
@@ -419,6 +454,8 @@ def _scan(data: bytes, loc: Location) -> ApplicationInfo:
             elif name == "Item" and stack == ["Package", "Note-Package", "NoteItems"]:
                 # A 1 MiB package holds fewer than 2^32 elements.
                 info.note_count += 1
+            if on_event is not None:
+                on_event(_StartEvent(stack, name, empty, rest[:length]))
             if not empty:
                 if len(stack) == _MAX_DEPTH:
                     raise bad("application-info XML: elements nest too deeply")
