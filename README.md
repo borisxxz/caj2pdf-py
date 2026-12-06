@@ -15,7 +15,7 @@
 - `--no-bookmarks`：不写入书签目录（同时消除 C8/HN-B 未验证书签警告）。
 - `-f, --force`：允许覆盖已存在的输出文件（默认拒绝覆盖；即使指定 `--force` 也拒绝覆盖与输入相同的文件）。
 
-当前阶段（阶段 3）支持**图像型 HN（HN-A）与 C8 文档**（含 Type-0 JBIG1 黑白图像、Type-1/Type-2 JPEG 图像、HN-A 书签导入与 C8 `CNKI_DOI`/`CNKI_URL` 元数据）。含 Type-3 JBIG2 图像的文档（阶段 4）、PDF/KDH（阶段 5）、CAJ（阶段 6）及 C8/HN-B 原生文字页（阶段 7）将在后续阶段陆续接入。
+当前阶段（阶段 4）支持**全部图像型 HN（HN-A）与 C8 文档**（含 Type-0 JBIG1 黑白图像、Type-1/Type-2 JPEG 图像、Type-3 JBIG2 图像、HN-A 书签导入与 C8 `CNKI_DOI`/`CNKI_URL` 元数据）。PDF/KDH 与加密 PDF（阶段 5）、CAJ（阶段 6）及 C8/HN-B 原生文字页（阶段 7）将在后续阶段陆续接入。
 
 ## 图形界面与批处理（gui / web 命令）
 

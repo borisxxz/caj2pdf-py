@@ -1,16 +1,18 @@
-"""Stage 3 acceptance tests: convert all 17 non-JBIG2 image HN-A/C8 samples to PDF.
+"""Image-page conversion acceptance tests (Stages 3 & 4): all 21 image HN-A/C8 samples.
 
-Checks (`HANDOVER.md` section 9 Stage 3):
-1. All 16 non-JBIG2 HN-A samples and the 1 image-mode C8 sample (`issue-33/test1.caj`)
-   convert cleanly to valid PDF 1.7 documents (parsed by `pypdf` and `pypdfium2`).
+Checks (`HANDOVER.md` section 9 Stages 3 & 4):
+1. All 19 HN-A samples (including the 3 with Type-3 JBIG2: `issue-43`, 163-page
+   `issue-76`, `pull-72`) and both image-mode C8 samples (`issue-33/test1.caj`
+   and `issue-58`, with Type-3 JBIG2) convert cleanly to valid PDF 1.7 documents
+   (parsed by `pypdf` and `pypdfium2`).
 2. Every converted sample matches `matrix.json`'s `page_count`, every HN-A sample
    matches `matrix.json`'s `outline_count`, and every page's `/MediaBox` matches
    the declared source extents within 0.1 points.
-3. The 4 JBIG2 samples and 6 native-text C8/HN-B samples fail cleanly in
-   Stage 3 (`fonts=None`, matching `caj2pdf-rust` `compose/route.rs:105-119`):
-   9 raise `UnsupportedFormatError`, and `issue-66` (C8 with native unframed
-   text header and an inline image) raises `MalformedError` with
-   `"unsupported compressed text header"` until Stage 7 native-text routing.
+3. The 6 native-text C8/HN-B samples fail cleanly before Stage 7 (`fonts=None`,
+   matching `caj2pdf-rust` `compose/route.rs:105-119`): 5 raise
+   `UnsupportedFormatError`, and `issue-66` (C8 with native unframed text header
+   and an inline image) raises `MalformedError` with
+   `"unsupported compressed text header"`.
 """
 
 from __future__ import annotations
@@ -36,13 +38,6 @@ from caj2pdf_py.core.limits import Limits
 
 Corpus = tuple[list[MatrixSample], dict[str, Path]]
 
-JBIG2_SAMPLE_PREFIXES = (
-    "issue-43/",
-    "issue-58/",
-    "pull-72/",
-)
-"""Samples containing Type-3 JBIG2 images (plus the 163-page `issue-76` sample)."""
-
 NATIVE_TEXT_PREFIXES = (
     "issue-100/",
     "issue-63/",
@@ -53,16 +48,8 @@ NATIVE_TEXT_PREFIXES = (
 )
 
 
-def _is_stage3_deferred(sample: MatrixSample) -> bool:
-    if any(sample.id.startswith(p) for p in JBIG2_SAMPLE_PREFIXES):
-        return True
-    if any(sample.id.startswith(p) for p in NATIVE_TEXT_PREFIXES):
-        return True
-    # The 163-page issue-76 HN-A sample contains 208 Type-3 JBIG2 records;
-    # the 65-page issue-76 HN-A sample has only Type-0 and Type-2.
-    if sample.id.startswith("issue-76/") and sample.page_count == 163:
-        return True
-    return False
+def _is_native_text_deferred(sample: MatrixSample) -> bool:
+    return any(sample.id.startswith(p) for p in NATIVE_TEXT_PREFIXES)
 
 
 def _expected_page_dimensions_pt(path: Path) -> list[tuple[float, float]]:
@@ -141,36 +128,54 @@ def _assert_sample_converts(sample: MatrixSample, path: Path) -> None:
         assert report.bookmarks_written == sample.outline_count, sample.id
         assert report.outline.defects == 0, sample.id
     else:
-        assert sample.id == "issue-33/test1.caj"
+        assert sample.id == "issue-33/test1.caj" or sample.id.startswith("issue-58/"), sample.id
         assert report.bookmarks_written == 0
-        assert b"/CNKI_DOI" in pdf_bytes
+        if sample.id == "issue-33/test1.caj":
+            assert b"/CNKI_DOI" in pdf_bytes
+        else:
+            assert report.images.type3 == 4
 
 
-def test_stage3_representative_samples_and_deferred_refusals(corpus: Corpus) -> None:
-    """Fast smoke acceptance test across 1 C8, 1 HN-A with bookmarks, 1 JBIG2, 1 native-text."""
+def test_stage3_and_4_representative_samples_and_deferred_refusals(corpus: Corpus) -> None:
+    """Fast smoke acceptance test across C8 (JBIG1+JPEG), C8 (JBIG2), HN-A (bookmarks), native."""
     samples, paths = corpus
     by_prefix = {
         "c8": [s for s in samples if s.id == "issue-33/test1.caj"],
+        "c8_jbig2": [s for s in samples if s.id.startswith("issue-58/")],
         "hna": [s for s in samples if s.id.startswith("issue-47/")],
-        "jbig2": [s for s in samples if s.id.startswith("issue-58/")],
         "native": [s for s in samples if s.id.startswith("issue-100/")],
     }
     for key, matched in by_prefix.items():
         assert len(matched) == 1, f"expected 1 sample for {key}, got {[m.id for m in matched]}"
 
-    for key in ("c8", "hna"):
+    for key in ("c8", "c8_jbig2", "hna"):
         sample = by_prefix[key][0]
         _assert_sample_converts(sample, paths[sample.sha256])
 
-    for key in ("jbig2", "native"):
-        sample = by_prefix[key][0]
-        with FileSource(paths[sample.sha256]) as source:
-            with pytest.raises(UnsupportedFormatError):
-                convert(source, io.BytesIO(), Limits())
+    native = by_prefix["native"][0]
+    with FileSource(paths[native.sha256]) as source:
+        with pytest.raises(UnsupportedFormatError):
+            convert(source, io.BytesIO(), Limits())
 
 
 @pytest.mark.full
-def test_stage3_all_17_image_hna_and_c8_samples_convert_with_exact_pages_sizes_and_bookmarks(
+def test_all_4_real_jbig2_samples_convert_with_exact_pages_sizes_and_bookmarks(
+    corpus: Corpus,
+) -> None:
+    samples, paths = corpus
+    jbig2_samples = [
+        s
+        for s in samples
+        if s.id.startswith(("issue-43/", "issue-58/", "pull-72/"))
+        or (s.id.startswith("issue-76/") and s.page_count == 163)
+    ]
+    assert len(jbig2_samples) == 4
+    for sample in jbig2_samples:
+        _assert_sample_converts(sample, paths[sample.sha256])
+
+
+@pytest.mark.full
+def test_stage3_all_21_image_hna_and_c8_samples_convert_with_exact_pages_sizes_and_bookmarks(
     corpus: Corpus,
 ) -> None:
     samples, paths = corpus
@@ -183,7 +188,7 @@ def test_stage3_all_17_image_hna_and_c8_samples_convert_with_exact_pages_sizes_a
 
     for sample in hn_c8:
         path = paths[sample.sha256]
-        if _is_stage3_deferred(sample):
+        if _is_native_text_deferred(sample):
             deferred += 1
             with FileSource(path) as source:
                 if sample.id.startswith("issue-66/"):
@@ -200,4 +205,4 @@ def test_stage3_all_17_image_hna_and_c8_samples_convert_with_exact_pages_sizes_a
         else:
             converted_c8 += 1
 
-    assert (converted_hna, converted_c8, deferred) == (16, 1, 10)
+    assert (converted_hna, converted_c8, deferred) == (19, 2, 6)

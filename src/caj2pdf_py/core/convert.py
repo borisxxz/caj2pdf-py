@@ -1,9 +1,9 @@
 """Top-level document conversion entrypoint (`operations/convert.rs`).
 
 Ported from caj2pdf-rust `crates/caj2pdf-core/src/operations/convert.rs` (MIT licence).
-Currently supports HN and C8 image-based documents; JBIG2 (Stage 4), PDF/KDH
-(Stage 5), CAJ (Stage 6) and native C8/HN-B text pages (Stage 7) follow in
-subsequent stages.
+Currently supports HN and C8 image-based documents (Type-0 JBIG1, Type-1/Type-2
+JPEG, and Type-3 JBIG2); PDF/KDH (Stage 5), CAJ (Stage 6) and native C8/HN-B
+text pages (Stage 7) follow in subsequent stages.
 """
 
 from __future__ import annotations
@@ -26,15 +26,17 @@ from .iosrc import (
     Cancellation,
     RangedSource,
 )
+from .jbig2 import TextHeaderPolicy
 from .limits import Limits
 
 
 @dataclass(frozen=True)
 class ConvertOptions:
-    """Options for `convert` (`operations/convert.rs`)."""
+    """Options for `convert` (`operations/convert.rs:55-86`)."""
 
     format: InputFormat | None = None
     include_bookmarks: bool = True
+    text_header_policy: TextHeaderPolicy = TextHeaderPolicy.HNC8_UNUSED_REFINEMENT_TEMPLATE
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,10 @@ def convert(
         composed = convert_source_pages_pdf(
             tracked,
             sink,
-            options=ComposeOptions(include_bookmarks=resolved_options.include_bookmarks),
+            options=ComposeOptions(
+                include_bookmarks=resolved_options.include_bookmarks,
+                text_header_policy=resolved_options.text_header_policy,
+            ),
             limits=resolved_limits,
             cancellation=observer,
             visitor=CompletePagesVisitor(),

@@ -17,6 +17,7 @@ from ..error import (
     Hnc8Stage,
     Jbig2Context,
     NoContext,
+    Stage,
     VariantName,
     invalid,
     limit,
@@ -33,6 +34,7 @@ from ..iosrc import (
     read_payload,
 )
 from ..jbig1 import Type0Decoder, Type0Info, Type0Span, read_type0_info
+from ..jbig2 import TextHeaderAnomaly, TextHeaderPolicy
 from ..limits import Limits
 from ..pdf import (
     MAX_PAGE_IMAGE_PLACEMENTS,
@@ -60,6 +62,7 @@ from .placement import (
 )
 from .structure import TextFraming, inspect_text
 from .text import read_coordinates
+from .type3_image import CheckedType3, Type3Stores, emit_type3, preflight_type3
 
 _MAX_HNA_OUTLINE_DEPTH = 64
 _REPEAT_COMPARE_CHUNK = 1024
@@ -93,7 +96,7 @@ class _At:
             offset=record.descriptor_offset,
         )
 
-    def locate(self, stage: Hnc8Stage, error: Caj2pdfError) -> Caj2pdfError:
+    def locate(self, stage: Stage, error: Caj2pdfError) -> Caj2pdfError:
         var_name: VariantName | None = (
             None if self.variant is None else self.variant.as_str()  # type: ignore[assignment]
         )
@@ -143,6 +146,7 @@ class ComposeOptions:
     """Options controlling `convert_source_pages_pdf` (`compose.rs:48-55`)."""
 
     include_bookmarks: bool = False
+    text_header_policy: TextHeaderPolicy = TextHeaderPolicy.STRICT
 
 
 @dataclass(frozen=True)
@@ -155,8 +159,10 @@ class ComposedImage:
     height: int
     transform: tuple[float, float, float, float, float, float]
     duplicate_of: int | None = None
+    type3_text_header_anomaly: TextHeaderAnomaly | None = None
     _type0: Type0Info | None = field(default=None, repr=False)
     _jpeg: JpegInfo | None = field(default=None, repr=False)
+    _type3: CheckedType3 | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -390,6 +396,7 @@ def convert_source_pages_pdf(
         report.outline.unverified = True
 
     shared_contexts: ContextBank | None = None
+    type3_stores = Type3Stores()
 
     while True:
         try:
@@ -518,6 +525,40 @@ def convert_source_pages_pdf(
                         _type0=t0_info,
                     )
                 )
+            elif rec.record_type == 3:
+                checked_t3 = preflight_type3(
+                    counted,
+                    rec,
+                    image_at,
+                    resolved_options.text_header_policy,
+                    resolved_limits,
+                    cancellation,
+                )
+                t3_page = checked_t3.page()
+                if header.variant is Variant.HN_B:
+                    try:
+                        page_geom = empirical_page_from_pixels(t3_page.width, t3_page.height)
+                        ctm = empirical_image_transform(page_geom, t3_page.width, t3_page.height)
+                    except Caj2pdfError as err:
+                        raise image_at.locate(Hnc8Stage.GEOMETRY, err) from None
+                else:
+                    assert page_geom is not None
+                    try:
+                        ctm = source_image_transform(page_geom, coords[idx])
+                    except Caj2pdfError as err:
+                        raise image_at.locate(Hnc8Stage.GEOMETRY, err) from None
+                # Type-3 JBIG2 rows are top-first: flip vertical axis (`compose.rs:710-720`).
+                flipped = (ctm[0], ctm[1], ctm[2], -ctm[3], ctm[4], ctm[5] + ctm[3])
+                composed.append(
+                    ComposedImage(
+                        record=rec,
+                        visible_width=t3_page.width,
+                        display_width=t3_page.width,
+                        height=t3_page.height,
+                        transform=flipped,
+                        _type3=checked_t3,
+                    )
+                )
             elif rec.record_type in (1, 2) and not (
                 header.variant is Variant.HN_B and rec.record_type == 1
             ):
@@ -565,8 +606,11 @@ def convert_source_pages_pdf(
         # --- Emit unique XObjects and the page ---
         assert page_geom is not None
         placements: list[ImagePlacement] = []
-        for item in composed:
+        for pos, item in enumerate(composed):
             if item.duplicate_of is not None:
+                orig_anomaly = composed[item.duplicate_of - 1].type3_text_header_anomaly
+                if orig_anomaly is not None:
+                    composed[pos] = replace(item, type3_text_header_anomaly=orig_anomaly)
                 report.duplicate_image_records += 1
                 continue
             rec = item.record
@@ -617,6 +661,28 @@ def convert_source_pages_pdf(
                 except Caj2pdfError as err:
                     raise image_at.locate(Hnc8Stage.PDF, err) from None
                 report.type0_images += 1
+            elif item._type3 is not None:
+                try:
+                    payload = read_payload(
+                        counted,
+                        rec.payload.offset,
+                        rec.payload.length,
+                        resolved_limits,
+                        cancellation,
+                    )
+                except Caj2pdfError as err:
+                    raise payload_at.locate(Hnc8Stage.DECODE, err) from None
+                img_obj, anomaly = emit_type3(
+                    payload,
+                    document,
+                    type3_stores,
+                    item._type3,
+                    image_at,
+                    resolved_limits,
+                    cancellation,
+                )
+                composed[pos] = replace(item, type3_text_header_anomaly=anomaly)
+                report.type3_images += 1
             else:
                 assert item._jpeg is not None
                 encoding = (

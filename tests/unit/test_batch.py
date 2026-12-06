@@ -416,25 +416,31 @@ def test_engine_default_converter_converts_hna_and_marks_unsupported(tmp_path: P
     docs_dir = tmp_path / "docs"
     docs_dir.mkdir()
 
-    # Convertible image HN-A with both Type-0 JBIG1 and Type-2 JPEG plus a bookmark.
+    from test_hnc8_type3 import _type3_generic_only_payload
+
+    # Convertible image HN-A with Type-0 JBIG1, Type-2 JPEG, and Type-3 JBIG2 plus a bookmark.
     ok_path = docs_dir / "ok.hn"
     ok_path.write_bytes(
         _build_hna_container(
             [
                 (
-                    _raw_tagged_text([(0, 0, 371, 371), (371, 0, 371, 371)]),
-                    [(0, _type0_payload(8, 8)), (2, _minimal_jpeg(8, 8))],
+                    _raw_tagged_text([(0, 0, 240, 371), (240, 0, 240, 371), (480, 0, 262, 371)]),
+                    [
+                        (0, _type0_payload(8, 8)),
+                        (2, _minimal_jpeg(8, 8)),
+                        (3, _type3_generic_only_payload(4, 4)),
+                    ],
                 )
             ],
             header_size=(742, 742),
             bookmarks=[("Cover", 1, 1)],
         )
     )
-    # Deferred Type-3 JBIG2 HN-A (Stage 4).
-    jbig2_path = docs_dir / "jbig2.hn"
-    jbig2_path.write_bytes(
+    # Unknown record type HN-A -> UNSUPPORTED.
+    unknown_rec_path = docs_dir / "unknown_rec.hn"
+    unknown_rec_path.write_bytes(
         _build_hna_container(
-            [(_raw_tagged_text([(0, 0, 742, 742)]), [(3, b"\x00" * 16)])],
+            [(_raw_tagged_text([(0, 0, 742, 742)]), [(99, b"\x00" * 16)])],
             header_size=(742, 742),
         )
     )
@@ -443,7 +449,7 @@ def test_engine_default_converter_converts_hna_and_marks_unsupported(tmp_path: P
     hnb_path.write_bytes(_build_hnb_container([[]]))
 
     with BatchEngine(data_dir) as engine:
-        engine.enqueue_files([ok_path, jbig2_path, hnb_path])
+        engine.enqueue_files([ok_path, unknown_rec_path, hnb_path])
         assert engine.wait_idle(timeout=5.0)
         engine.start()
         assert engine.wait_idle(timeout=10.0)
@@ -456,9 +462,9 @@ def test_engine_default_converter_converts_hna_and_marks_unsupported(tmp_path: P
         assert len(reader.pages) == 1
         assert len(reader.outline) == 1
 
-        assert by_name["jbig2.hn"].status is JobStatus.UNSUPPORTED
+        assert by_name["unknown_rec.hn"].status is JobStatus.UNSUPPORTED
         assert by_name["native.hn"].status is JobStatus.UNSUPPORTED
-        assert not (docs_dir / "jbig2.pdf").exists()
+        assert not (docs_dir / "unknown_rec.pdf").exists()
         assert not (docs_dir / "native.pdf").exists()
 
         # Re-converting with `keep_bookmarks=False` omits bookmarks.

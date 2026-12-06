@@ -17,7 +17,7 @@ uv run python -m caj2pdf_py gui                                    启动桌面�
 uv run python -m caj2pdf_py web [--port 8765] [--password 口令]    启动浏览器界面服务
 uv run python -m caj2pdf_py inspect 文件路径 [--json] [--bookmarks] [--pages]   检查一个文档
 uv run pytest -q                                  快速测试（约 45 秒）
-uv run pytest -m full -q tests/acceptance/test_stage3_convert.py  17 份 HN-A/C8 样本完整转换验收（约 5 分钟）
+uv run pytest -m full -q tests/acceptance/test_stage3_convert.py  21 份 HN-A/C8 图像样本完整转换验收（约 8 分钟；单跑 4 份 JBIG2 约 3 分钟）
 uv run pytest -m full -q tests/acceptance/test_jbig1_oracle.py    1,400 张黑白图像的完整验收（约 32 秒）
 uv run pytest -m full -q tests/unit/test_hnc8_jpeg.py             JPEG 扫描的完整比对（约 30 秒）
 uv run pytest -m full -q                           全部完整测试（含 27 个模糊测试，需要几个小时）
@@ -76,7 +76,7 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
 
 ## 阶段 3：图像形式的页面
 
-状态：已完成（2026-12-06，待用户检查点抽检输出 PDF）。
+状态：已完成（2026-12-06，已通过用户检查点，提交 `679cfa0`）。
 
 - 已解决的遗留事项（对应 `HANDOVER.md` §8.1–8.3）：
   - 重构 `core/_jbig1_kernel.py` 与 `core/jbig1.py` 为按行流式 3 行缓冲 `Type0Decoder`（numba 路径与纯 Python 参照路径均在每行前检查 `Cancellation`，输出错误按 `Hnc8Stage.PDF` 分期，传入 `ContextBank` 在初始化时重置并在 `finish()` 回写）。
@@ -92,12 +92,35 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
   - 独立 Rust 对照复核发现并修复 9 项一致性差异（`compose.py` preflight 顺序与每页分配准入、`/Info` 键尾部 `\n` 拒绝、0 页 PDF 拒绝、`require_qm_table` 改为 `Malformed`、4 处错误偏移量、`convert.py` 移除无字体时的额外 `uses_native_text` 扫描并复用 `refused()`、`Type0Decoder` numba 路径重置并回写 `ContextBank`、负数 JPEG 长度拒绝），并补齐回归单测。
   - 修复后复验：`ruff check .` 全通过、`mypy`（39 个源文件）0 问题、默认快速测试 **723 通过**（30 个 `@pytest.mark.full` 跳过，含代表性 C8 `issue-33/test1.caj` 与 HN-A `issue-47/` 转换及 CLI/批处理真实转换测试），全部 10 份延后样本（4 份 JBIG2 + 6 份原生文本）复验均按 `caj2pdf-rust` 无字体路径精确报错（9 份 `UnsupportedFormatError`，`issue-66` 报 `MalformedError: unsupported compressed text header`）。（注：全量 17 份 1,467 页测试在最后一次 9 项小修复前已完整跑通，修复后仅复跑了其中 2 份代表样本与全部 10 份延后样本。）
 
+## 阶段 4：JBIG2（Type-3）图像
+
+状态：已完成（2026-12-06）。
+
+- 新增模块：
+  - `core/jbig2/`（18 个源文件）：
+    - 段头与目录：`cursor.py`、`framing.py`（`SegmentHeader`/`SegmentSpan`/`SymbolDescriptor`）、`directory.py`（图校验、重复段/引用、表数量 4/8 上限、中间段单用户与保留位过期）、`page_info.py`（19 字节页信息与像素/内存/输出上限）。
+    - 算术解码：`mq_standard.py`（T.88 Table E.1 全部 47 个状态）、`mq.py`（`bytearray` 上下文银行 + 零拷贝 NumPy 视图、`FF` 字节填充与 `FF AC` 终止对）、`integer.py`（Annex A.2 13 组 512 槽整数解码与 38 决策上限）、`iaid.py`（Annex A.3 固定宽度 IAID 与符号索引校验）。
+    - 像素区域与 Numba 加速：`_jbig2_kernel.py`（延迟加载 `@njit(cache=True, nogil=True)` 模板 2 通用与模板 1 精化单行内核）、`generic.py`（3 行流式模板 2 通用区域解码，每行检查取消）、`refinement.py`（模板 1 Figure 13 精化解码与 3 槽欧氏行缓存，`REFERENCE_OUTPUT` 自引用）。
+    - 符号字典与文字区域：`dictionary.py`（直接模板 2 `0x0800`、单引用精化 `0x1802` 与 HN/C8 2 字节空字典 `decode_hnc8`）、`text.py`（文字区域头、`SBDSOFFSET` 5 位有符号扩展、`TextHeaderPolicy`/`TextHeaderAnomaly`）、`text_instances.py`（拉式实例解码、负奇数 `// 2` 向下取整与 32 位有符号坐标校验）、`text_composer.py`（行级大端位偏移 blit，覆盖 `OR`/`AND`/`XOR`/`XNOR` 四算子与裁剪/填充掩码）。
+    - 页档案与合成：`page_profile.py`（5 段全页 OR 拓扑校验）、`page_compose.py`（`PageOrSink` arming 校验、按块大端整数 OR 与填充零位校验）。
+  - `core/hnc8/type3_image.py`：48 字节 DIB 外壳校验、5 段文字+通用与 2 段纯通用两种 HN/C8 档案预检、准备与 Flate 黑白 XObject 写出，`Type3Stage` 分期定位并剥离 `PageOrSink` 的页内偏移。
+  - `core/hnc8/compose.py` 与 `core/convert.py`：接入 `record_type == 3`（顶行优先 CTM 翻转、复用 `Type3Stores`、重复描述符继承 `type3_text_header_anomaly`）；底层 `ComposeOptions.text_header_policy` 默认 `STRICT`，顶层 `ConvertOptions.text_header_policy` 对齐参考项目默认 `HNC8_UNUSED_REFINEMENT_TEMPLATE`。
+- 验收与复核结果：
+  - 全部 **4 份真实 JBIG2 样本（共 435 页、428 张唯一 Type-3 图像 + 117 处逐字节校验去重描述符 = 545 条记录、239 条书签 0 缺陷）** 转换通过，总耗时 **2 分 54 秒**（平均约 0.38 秒/页），`pypdf` 与 `pypdfium2` 校验页数、书签数与 `/MediaBox`（最大误差 `0.00000 pt`）全部精确一致：
+    - `issue-58`（C8，4 页，`t3=4`，0.37 MB，1.83s）
+    - `issue-43`（HN-A，109 页，42 书签，`t0=3 jpg=6 t3=105`，10.72 MB，43.60s）
+    - `pull-72`（HN-A，159 页，101 书签，`jpg=71 t3=158`，17.14 MB，64.40s）
+    - `issue-76`（HN-A，163 页，96 书签，`jpg=49 t3=161`，18.51 MB，62.19s）
+  - 另单独解码通过 `issue-66`（原生 C8，阶段 7）内嵌的唯一 1 张 Type-3 图像（`848×251`），全库 **546 / 546 张 Type-3 记录全部零错误解码**；叠加阶段 3 的 17 份样本，**19 / 19 份 HN-A 与 2 / 2 份图像型 C8（共 21 份）均已支持转换**。
+  - 目视抽检渲染图：`issue-58.pdf` 第 1 页与 `issue-76.pdf` 第 1、20 页（彩色封面 + JBIG2 正文页眉与中英文混排）均正立清晰无错位。
+  - 独立 Rust 对照复核逐模块确认 47 条 `STANDARD_STATES`、MQ/整数/IAID、模板 1/2 及 Numba 内核、blit 与 2/5 段档案一致性；仅发现并修复 1 处中优先级差异（重复 Type-3 描述符复制 `type3_text_header_anomaly`）及 4 处防御性细节（`decode_template2_row_mq` numba 上下文边界校验、负 `SegmentSpan.offset`、`SymbolDictionaryDecoder` 防重复 `decode()`、`cursor.py`/`page_info.py` 转换裸 `OSError`）。
+  - 修复后复验：`ruff check .` 全通过、`mypy`（58 个源文件）0 问题、默认快速测试 **753 通过**（31 个 `@pytest.mark.full` 跳过，43.91s，含快速代表性样本 `issue-33/test1.caj`、`issue-58/` 与 `issue-47/`）。（注：其余 3 份大篇幅 JBIG2 样本 431 页在最后 1 处重复描述符 anomaly 传播等微小修复前已完整跑通，修复后复跑了 `issue-58/` 与全量 753 个单测/验收测试含新增重复描述符回归测试。）
+
 ## 留到后续阶段处理的事项
 
 详细的说明见 `HANDOVER.md` 第 8 节。
 
 - `core/hnc8/structure.py` 中仍保留原生文本记录（`native.rs`）的临时框架解析代码，待阶段 7 建立正式原生文本模块后替换。
-- Type-3 JBIG2 图像尚未实现（阶段 4，影响 4 份 HN/C8 样本）。
 - PDF、CAJ、KDH 还没有读取和转换代码（阶段 5、6）：`inspect` 对它们只报告格式，页数和目录为未知。
 - C8 / HN-B 原生文字页与 C8 URI 链接尚未实现（阶段 7，影响 6 份 HN/C8 样本；本机已检测到 `CAJViewer9.0/Resource/cajfonts` 全部 9 个 `HG*_CNKI` 字体与 Windows 系统字体）。
 - 压缩数据损坏时，报错的位置和具体原因可能与参考项目不同（使用了不同的解码库）。
@@ -105,5 +128,5 @@ uv run python tests/benchmarks/bench_jbig1.py      解码速度基准
 
 ## 下一步
 
-1. **阶段 3 检查点**：用户抽检生成的 HN-A / C8 PDF（打开方式、清晰度、页面尺寸与书签）。
-2. **阶段 4**：JBIG2（Type-3）图像解码，补齐剩余 4 份图像型 HN/C8 样本。
+1. **阶段 5**：PDF 读入（文件头/尾、xref、对象流、页面树、结构校验与完好 PDF 原样复制）、KDH（6 字节循环异或解封装）与加密 PDF（TTKN 响应串解密）。
+2. **阶段 6**：CAJ（页表、308 字节目录、PDF 片段扫描重建与损坏修复）。
