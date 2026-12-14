@@ -6,23 +6,22 @@
 
 ## 下载（无需 Python）
 
-Windows 64 位用户可直接下载已内置运行环境的发布包，**无需安装 Python**：
+Windows 64 位用户可直接下载已内置运行环境的便携包，**无需安装 Python**：
 
 - [最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)
-- [v0.1.0 安装包](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/caj2pdf-py-0.1.0-win64-setup.exe)：推荐，默认安装到当前用户目录，无需管理员权限。
-- [v0.1.0 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/caj2pdf-py-0.1.0-win64-portable.zip)：解压即用，数据保存在同级 `.\data` 目录；不创建开始菜单项，也不修改 PATH。
-- [SHA256SUMS.txt](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/SHA256SUMS.txt)：两个发布文件的 SHA256 校验和。
+- [v0.1.0 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/caj2pdf-py-0.1.0-win64-portable.zip)
+
+解压后双击 `caj2pdf-gui.exe` 即可使用；命令行使用 `caj2pdf-py.exe`。数据保存在同级 `.\data` 目录，不再使用时直接删除整个解压文件夹即可。
 
 下载后可在 PowerShell 中校验文件完整性：
 
 ```powershell
-Get-FileHash .\caj2pdf-py-0.1.0-win64-setup.exe -Algorithm SHA256
 Get-FileHash .\caj2pdf-py-0.1.0-win64-portable.zip -Algorithm SHA256
 ```
 
-将输出中的 `Hash` 与 `SHA256SUMS.txt` 内对应文件名的值逐项比较。校验和文件使用 LF 换行；它只能检查下载完整性和文件错配，不代表代码签名或发布者身份认证。程序未购买商业代码签名证书，Windows SmartScreen 可能提示“未知发布者”，请先核对校验和再决定是否运行。
+将输出中的 `Hash` 与 Release 描述中公布的 SHA256 比较。程序未购买商业代码签名证书，Windows SmartScreen 可能提示“未知发布者”，请先核对哈希再决定是否运行。
 
-详细安装、字体配置与排障说明见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)；维护者构建与发布流程见 [docs/RELEASE.md](docs/RELEASE.md)。
+详细使用、字体配置与排障说明见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)；维护者构建与发布流程见 [docs/RELEASE.md](docs/RELEASE.md)。
 
 转换规则参照开源项目 caj2pdf-rust（MIT 许可）实现；版权声明与 MIT 许可条款见 `LICENSE`。
 本项目不附带任何字体，也不附带任何样例文档。
@@ -49,19 +48,18 @@ Get-FileHash .\caj2pdf-py-0.1.0-win64-portable.zip -Algorithm SHA256
   - 图像型页面：Type-0 JBIG1 黑白图像、Type-1/Type-2 JPEG 图像、Type-3 JBIG2 图像、HN-A 书签导入与 C8 `CNKI_DOI`/`CNKI_URL` 元数据（传入外部字体时输出保持逐字节一致）。
   - 原生文字页（C8 模式 2 与 HN-B 模式 0/2）：接入外部 OpenType/TrueType/TTC/CFF1 字体，生成可选择/可复制的 `Type0`/`ToUnicode` PDF 文字层、内联图像（含 `bilevel_overlay` 正片叠底）、矢量细线/根号折线/装饰花边与 **C8 URI 可点击链接注释**（若出现私用区视觉替代字形，向标准错误输出警告并在 `ActualText` 中保留原始码位，退出码仍为 `0`）。
 
-## 从源码构建 Windows 安装包
+## 从源码构建 Windows 便携包
 
-运行一键构建脚本生成免安装便携压缩包与 Inno Setup 6 安装程序（需已安装 `uv` 与 Inno Setup 6；产物输出至 `dist/`，自动校验零字体与零样例夹带）：
+运行一键构建脚本生成免安装便携压缩包（需已安装 `uv`；产物输出至 `dist/`，自动校验零字体与零样例夹带）：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Clean
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Clean -SkipInstaller
 ```
 
-- `caj2pdf-py-<版本>-win64-setup.exe`：标准 Windows 安装包（默认安装至 `%LOCALAPPDATA%\Programs\caj2pdf-py`，无需管理员权限；支持卸载清理与 `/PURGEDATA`）。
 - `caj2pdf-py-<版本>-win64-portable.zip`：免安装便携包（含 `portable.flag`，数据保存在同级 `.\data`）。
 - 双启动器共享同一 `_internal/` 运行时：`caj2pdf-gui.exe`（无黑框桌面窗口）与 `caj2pdf-py.exe`（命令行 / `web` 服务）。
 
-完整安装、字体配置与排障说明见 `docs/USER_GUIDE.md`；维护者发布流程见 `docs/RELEASE.md`。
+发布时只上传便携包；完整流程见 `docs/RELEASE.md`。
 
 ## 图形界面与批处理（gui / web 命令）
 

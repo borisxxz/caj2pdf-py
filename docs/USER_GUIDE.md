@@ -20,43 +20,21 @@
 
 ---
 
-## 二、安装、便携版与卸载（Windows 64 位）
+## 二、便携版使用（Windows 64 位）
 
 本程序已内含完整运行环境，**无需在电脑上安装 Python**。桌面窗口模式依赖 Windows 内置的 Microsoft Edge WebView2 运行时（Windows 11 已自带，Windows 10 通常已随系统更新自带）。
 
-### 0. 下载与校验
+### 1. 下载与校验
 
-前往 [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)，或直接下载 v0.1.0：
-
-- [安装包 `caj2pdf-py-0.1.0-win64-setup.exe`](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/caj2pdf-py-0.1.0-win64-setup.exe)
-- [便携版 `caj2pdf-py-0.1.0-win64-portable.zip`](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/caj2pdf-py-0.1.0-win64-portable.zip)
-- [校验和 `SHA256SUMS.txt`](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/SHA256SUMS.txt)
-
-本程序已内置完整运行环境，**无需安装 Python**。
+前往 [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)，或直接下载 [v0.1.0 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/caj2pdf-py-0.1.0-win64-portable.zip)。
 
 在下载目录打开 PowerShell，执行：
 
 ```powershell
-Get-FileHash .\caj2pdf-py-0.1.0-win64-setup.exe -Algorithm SHA256
 Get-FileHash .\caj2pdf-py-0.1.0-win64-portable.zip -Algorithm SHA256
 ```
 
-逐项比较输出的 `Hash` 与 `SHA256SUMS.txt` 中对应文件名的值。校验和文件使用 LF 换行，请用记事本或 VS Code 查看，不要另存或改写。校验和与文件来自同一发布页面，只能检查完整性和下载错配，不能认证发布者身份；程序未使用商业代码签名。
-
-若 SmartScreen 提示“未知发布者”，请先完成上述校验，再决定是否选择“更多信息 → 仍要运行”。
-
-### 1. 安装版（推荐）
-
-1. 双击运行 `caj2pdf-py-<版本>-win64-setup.exe`。
-2. 默认安装到当前用户目录 `%LOCALAPPDATA%\Programs\caj2pdf-py`（无需管理员权限；也可在向导中选择为所有用户安装）。
-3. 可按需勾选「创建桌面快捷方式」以及「将命令行工具加入 PATH」。
-4. 安装完成后，从开始菜单或桌面启动 `caj2pdf-py` 即可。
-
-静默安装示例（PowerShell）：
-
-```powershell
-.\caj2pdf-py-0.1.0-win64-setup.exe /VERYSILENT /NORESTART
-```
+比较输出的 `Hash` 与 Release 描述中公布的 SHA256。程序未使用商业代码签名；若 SmartScreen 提示“未知发布者”，请先完成校验，再决定是否选择“更多信息 → 仍要运行”。
 
 ### 2. 免安装便携版
 
@@ -65,23 +43,13 @@ Get-FileHash .\caj2pdf-py-0.1.0-win64-portable.zip -Algorithm SHA256
 3. 双击 `caj2pdf-gui.exe` 启动桌面窗口；命令行请使用 `caj2pdf-py.exe`。
 4. 不再使用时直接删除整个解压文件夹即可。
 
-### 3. 卸载（安装版）
-
-1. 在 Windows「设置 → 应用 → 已安装的应用」或开始菜单中运行 `Uninstall caj2pdf-py`。
-2. 卸载程序会自动删除全部程序文件、快捷方式及（若安装时勾选的）`PATH` 条目。
-3. 卸载最后会询问是否同时删除 `%LOCALAPPDATA%\caj2pdf-py` 中的本地队列记录与设置；静默彻底卸载可附加 `/PURGEDATA`：
-
-```powershell
-& "$env:LOCALAPPDATA\Programs\caj2pdf-py\unins000.exe" /VERYSILENT /NORESTART /PURGEDATA
-```
-
 ---
 
 ## 三、三种使用方式
 
 ### 方式 1：桌面窗口模式（`caj2pdf-gui.exe`）
 
-双击桌面快捷方式或 `caj2pdf-gui.exe` 启动（无黑框控制台窗口）：
+双击 `caj2pdf-gui.exe` 启动（无黑框控制台窗口）：
 
 1. **添加文档**：点击顶部「添加文件」「添加文件夹」，或使用「路径导入」粘贴本地路径。
 2. **自动识别**：入队后后台自动识别格式、容器变体、页数、书签数与结构警告。
@@ -160,5 +128,5 @@ Get-FileHash .\caj2pdf-py-0.1.0-win64-portable.zip -Algorithm SHA256
 - **提示 `TEB` / `NH` 暂不支持**：这两种格式目前尚未实现转换，程序会如实报告而不会产生错误 PDF。
 - **CAJ 转换报字节偏移损坏错误**：默认严格模式拒绝输出残缺文件；若希望尽量抢救其余正常页面，可在命令行添加 `--allow-damaged`（损坏页将保留原页尺寸替换为空白页，并在标准错误逐页列出页码）。
 - **首次转换含黑白/JBIG2 图像页面稍慢 1～2 秒**：这是内置 Numba 加速内核在当前进程内首次即时编译所致，同一批后续页面将以原生速度解码。
-- **Windows Defender SmartScreen 弹窗**：本开源软件未购买商业代码签名证书，首次运行可能提示“未知发布者”，确认校验和（`SHA256SUMS.txt`）无误后点击「更多信息 → 仍要运行」即可。
-- **数据目录自定义**：设置环境变量 `CAJ2PDF_DATA_DIR` 可覆盖安装版与便携版的默认数据保存路径。
+- **Windows Defender SmartScreen 弹窗**：本开源软件未购买商业代码签名证书，首次运行可能提示“未知发布者”，请先核对 Release 描述中的 SHA256，再点击「更多信息 → 仍要运行」。
+- **数据目录自定义**：设置环境变量 `CAJ2PDF_DATA_DIR` 可覆盖便携版的默认数据保存路径。

@@ -14,17 +14,14 @@
 - Windows 构建环境。
 - 已安装 `uv`、Git、PowerShell 和 `curl`。
 - 本文 Bash 示例还需要 `jq`（Git Bash 或 WSL 均可）。
-- Inno Setup 6，且 `ISCC.exe` 可被构建脚本找到：
-  - 标准安装：`winget install -e --id JRSoftware.InnoSetup` 或 `choco install innosetup`。
-  - 无管理员权限时，将 Inno Setup 6 安装到 `%LOCALAPPDATA%\Programs\Inno Setup 6`；构建脚本会优先检查该位置。
-  - npm 的 `innosetup` 包也包含编译器，但仅作为可选安装途径；使用前应核对 npm registry 中的 `shasum`。
+- 发布便携版无需 Inno Setup；只有需要额外生成安装包时才需要 `ISCC.exe`。
 - 具备仓库发布权限的 CNB 令牌，权限需包含 `repo-release:rw`。
   - 可复用 Git 凭据中 `host=cnb.cool` 的密码作为 Bearer token。
   - 只在运行时通过 `git credential fill` 读取，**不要**把令牌写入文档、脚本、仓库文件或 shell 历史。
 
 ## 2. 准备版本
 
-更新 `pyproject.toml` 中的 `version`，并同步 `CHANGELOG.md`、`README.md` 和 `docs/USER_GUIDE.md` 中的版本号与 Release 下载链接。随后提交版本变更：
+更新 `pyproject.toml` 中的 `version`，并同步 `CHANGELOG.md`、`README.md` 和 `docs/USER_GUIDE.md` 中的版本号与 Release 下载链接。便携包的 SHA256 只写入 Release 描述，不写进 README / USER_GUIDE，避免文档被打进便携包后出现自引用哈希。随后提交版本变更：
 
 ```bash
 VERSION='x.y.z'
@@ -52,14 +49,13 @@ uv sync --group packaging
 uv run ruff check .
 uv run mypy
 uv run pytest -q
-powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Clean
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Clean -SkipInstaller
 ```
 
 构建产物位于 `dist/`：
 
-- `caj2pdf-py-<version>-win64-setup.exe`
-- `caj2pdf-py-<version>-win64-portable.zip`
-- `SHA256SUMS.txt`
+- `caj2pdf-py-<version>-win64-portable.zip`：唯一上传到 Release 的附件。
+- `SHA256SUMS.txt`：仅在本地用于校验，不上传到 Release；把其中的便携包 SHA256 写进 Release 描述。
 
 `SHA256SUMS.txt` 由构建脚本以 LF 换行写出，可直接用于 Linux / Git Bash 的 `sha256sum -c`。
 
@@ -101,10 +97,36 @@ test -n "$TOKEN" || { echo '未找到 CNB 凭据' >&2; exit 1; }
 创建 Release：
 
 ```bash
+PORTABLE_NAME="caj2pdf-py-$VERSION-win64-portable.zip"
+PORTABLE_SHA256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
+
+RELEASE_BODY="$(cat <<EOF
+caj2pdf-py $VERSION — Windows 便携版（无需安装 Python）
+
+## 下载
+- $PORTABLE_NAME
+
+## 使用
+1. 将便携包解压到任意可写目录。
+2. 双击 caj2pdf-gui.exe 打开桌面窗口。
+3. 命令行使用 caj2pdf-py.exe，例如：caj2pdf-py.exe convert 论文.caj -o 论文.pdf
+
+数据保存在同级 .\data 目录；不再使用时直接删除整个解压文件夹即可。
+
+## SHA256
+$PORTABLE_SHA256  $PORTABLE_NAME
+
+## 说明
+- C8 / HN-B 原生文字页需要外部字体；已安装 CAJViewer 时会自动探测。
+- 转换规则参照 caj2pdf-rust（MIT）实现；全程本地离线处理，不附带字体与样例文档。
+- 完整说明见仓库 docs/USER_GUIDE.md。
+EOF
+)"
+
 RELEASE_JSON="$(jq -n \
   --arg tag "$TAG" \
   --arg name "caj2pdf-py $VERSION" \
-  --arg body '发布说明：填写本版本变更、下载说明和已知问题。' \
+  --arg body "$RELEASE_BODY" \
   '{tag_name:$tag,name:$name,body:$body,draft:false,prerelease:false,make_latest:"true"}')"
 
 RESP="$(curl -fsS -X POST "https://api.cnb.cool/$REPO/-/releases" \
@@ -122,72 +144,80 @@ test -n "$RELEASE_ID" && test "$RELEASE_ID" != null
 - 响应中的 `id` 是 JSON 字符串，应按字符串保存。
 - 若同一标签的 Release 已存在，可改用 `GET /$REPO/-/releases/tags/$TAG` 获取现有 `id`，不要重复创建。
 - 请求应携带 `Accept: application/json`。
+- Release 描述应包含便携包文件名、解压使用方法、字体提示和便携包 SHA256。
 
 ## 7. 上传发布附件
 
-对以下三个文件分别执行“获取上传地址 → PUT 文件 → 确认上传”：
+只对便携包执行“获取上传地址 → PUT 文件 → 确认上传”：
 
 ```bash
-for ASSET in \
-  "dist/caj2pdf-py-$VERSION-win64-setup.exe" \
-  "dist/caj2pdf-py-$VERSION-win64-portable.zip" \
-  "dist/SHA256SUMS.txt"
-do
-  NAME="$(basename "$ASSET")"
-  SIZE="$(stat -c %s "$ASSET")"
+ASSET="dist/caj2pdf-py-$VERSION-win64-portable.zip"
+NAME="$(basename "$ASSET")"
+SIZE="$(stat -c %s "$ASSET")"
 
-  UPLOAD_JSON="$(jq -n \
-    --arg name "$NAME" \
-    --argjson size "$SIZE" \
-    '{asset_name:$name,size:$size,overwrite:true}')"
+UPLOAD_JSON="$(jq -n \
+  --arg name "$NAME" \
+  --argjson size "$SIZE" \
+  '{asset_name:$name,size:$size,overwrite:true}')"
 
-  RESP="$(curl -fsS -X POST \
-    "https://api.cnb.cool/$REPO/-/releases/$RELEASE_ID/asset-upload-url" \
-    -H "Authorization: Bearer $TOKEN" \
-    -H "Accept: application/json" \
-    -H "Content-Type: application/json" \
-    --data-binary "$UPLOAD_JSON")"
+RESP="$(curl -fsS -X POST \
+  "https://api.cnb.cool/$REPO/-/releases/$RELEASE_ID/asset-upload-url" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: application/json" \
+  -H "Content-Type: application/json" \
+  --data-binary "$UPLOAD_JSON")"
 
-  UPLOAD_URL="$(printf '%s' "$RESP" | jq -r '.upload_url')"
-  VERIFY_URL="$(printf '%s' "$RESP" | jq -r '.verify_url')"
-  test -n "$UPLOAD_URL" && test "$UPLOAD_URL" != null
-  test -n "$VERIFY_URL" && test "$VERIFY_URL" != null
+UPLOAD_URL="$(printf '%s' "$RESP" | jq -r '.upload_url')"
+VERIFY_URL="$(printf '%s' "$RESP" | jq -r '.verify_url')"
+test -n "$UPLOAD_URL" && test "$UPLOAD_URL" != null
+test -n "$VERIFY_URL" && test "$VERIFY_URL" != null
 
-  curl -fS -X PUT --upload-file "$ASSET" "$UPLOAD_URL"
-  curl -fS -X POST "$VERIFY_URL" \
+curl -fS -X PUT --upload-file "$ASSET" "$UPLOAD_URL"
+curl -fS -X POST "$VERIFY_URL" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: application/json"
+```
+
+便携包必须完成最后的 `verify_url` 请求，否则附件可能不会显示在 Release 页面。
+
+上传后清理非便携附件（如有），确保 Release 只保留便携包：
+
+```bash
+ASSETS_JSON="$(curl -fsS \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Accept: application/json" \
+  "https://api.cnb.cool/$REPO/-/releases/$RELEASE_ID")"
+
+for ASSET_ID in $(printf '%s' "$ASSETS_JSON" | jq -r --arg keep "$NAME" '(.assets // [])[] | select(.name != $keep) | .id'); do
+  curl -fS -X DELETE \
+    "https://api.cnb.cool/$REPO/-/releases/$RELEASE_ID/assets/$ASSET_ID" \
     -H "Authorization: Bearer $TOKEN" \
     -H "Accept: application/json"
 done
 ```
 
-每个文件都必须完成最后的 `verify_url` 请求，否则附件可能不会显示在 Release 页面。
-
 ## 8. 验证发布结果
 
-重新下载三个附件并校验哈希：
+重新下载便携包并与本地校验和比对：
 
 ```bash
 CHECK_DIR="$(mktemp -d)"
 
-for NAME in \
-  "caj2pdf-py-$VERSION-win64-setup.exe" \
-  "caj2pdf-py-$VERSION-win64-portable.zip" \
-  "SHA256SUMS.txt"
-do
-  curl -fLsS -o "$CHECK_DIR/$NAME" \
-    "https://cnb.cool/$REPO/-/releases/download/$TAG/$NAME"
-done
+NAME="caj2pdf-py-$VERSION-win64-portable.zip"
+curl -fLsS -o "$CHECK_DIR/$NAME" \
+  "https://cnb.cool/$REPO/-/releases/download/$TAG/$NAME"
 
-(cd "$CHECK_DIR" && sha256sum -c SHA256SUMS.txt)
+EXPECTED_SHA256="$(awk -v name="$NAME" '$2==name {print $1}' dist/SHA256SUMS.txt)"
+(cd "$CHECK_DIR" && printf '%s  %s\n' "$EXPECTED_SHA256" "$NAME" | sha256sum -c -)
 
 curl -fsS \
   -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json" \
   "https://api.cnb.cool/$REPO/-/releases/tags/$TAG" \
-  | jq '.assets[] | {name,size}'
+  | jq -e --arg name "$NAME" '([.assets[].name] == [$name])'
 ```
 
-同时打开发布页，确认标签、说明和三个附件均正常：
+同时打开发布页，确认标签、说明和便携包附件均正常：
 
 https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/$TAG
 
@@ -207,7 +237,7 @@ rm -rf "$CHECK_DIR"
 
 | 现象 | 处理 |
 | --- | --- |
-| 找不到 `ISCC.exe` | 将 Inno Setup 6 安装到 `%LOCALAPPDATA%\Programs\Inno Setup 6`，或确认标准安装路径已加入检测范围。 |
+| 不需要安装包却构建了 setup.exe | 确认构建命令带有 `-SkipInstaller`。 |
 | 冒烟测试提示缺少 Python | 说明冻结产物仍依赖系统 Python，不要发布；检查 PyInstaller 配置。 |
 | 创建 Release 返回 401 / 403 | 检查 CNB 凭据是否有效，以及是否具有 `repo-release:rw` 权限。 |
 | Release 请求返回 406 | 确认请求携带 `Accept: application/json`。 |
