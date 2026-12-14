@@ -24,6 +24,27 @@
 
 本程序已内含完整运行环境，**无需在电脑上安装 Python**。桌面窗口模式依赖 Windows 内置的 Microsoft Edge WebView2 运行时（Windows 11 已自带，Windows 10 通常已随系统更新自带）。
 
+### 0. 下载与校验
+
+前往 [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)，或直接下载 v0.1.0：
+
+- [安装包 `caj2pdf-py-0.1.0-win64-setup.exe`](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/caj2pdf-py-0.1.0-win64-setup.exe)
+- [便携版 `caj2pdf-py-0.1.0-win64-portable.zip`](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/caj2pdf-py-0.1.0-win64-portable.zip)
+- [校验和 `SHA256SUMS.txt`](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/SHA256SUMS.txt)
+
+本程序已内置完整运行环境，**无需安装 Python**。桌面窗口模式需要 Microsoft Edge WebView2 运行时（Windows 11 已自带，Windows 10 通常已随系统更新自带）。
+
+在下载目录打开 PowerShell，执行：
+
+```powershell
+Get-FileHash .\caj2pdf-py-0.1.0-win64-setup.exe -Algorithm SHA256
+Get-FileHash .\caj2pdf-py-0.1.0-win64-portable.zip -Algorithm SHA256
+```
+
+逐项比较输出的 `Hash` 与 `SHA256SUMS.txt` 中对应文件名的值。校验和文件使用 LF 换行，请用记事本或 VS Code 查看，不要另存或改写。校验和与文件来自同一发布页面，只能检查完整性和下载错配，不能认证发布者身份；程序未使用商业代码签名。
+
+若 SmartScreen 提示“未知发布者”，请先完成上述校验，再决定是否选择“更多信息 → 仍要运行”。
+
 ### 1. 安装版（推荐）
 
 1. 双击运行 `caj2pdf-py-<版本>-win64-setup.exe`。
