@@ -80,7 +80,7 @@ Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
 
 ## 5. 推送提交与标签
 
-确认构建和冒烟测试均通过后：
+确认构建和冒烟测试均通过后。以下命令假设版本提交位于 `main`；若从其他分支发版，请将 `main` 替换为实际分支：
 
 ```bash
 git push origin main
@@ -194,9 +194,12 @@ https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/$TAG
 ## 9. 清理
 
 ```bash
+git checkout main
 unset TOKEN
 rm -rf "$CHECK_DIR"
 ```
+
+若本次从其他分支发版，请改回对应分支。
 
 如令牌曾意外进入终端输出或 shell 历史，应及时清理。不要提交 `dist/`、`build/` 或任何包含凭据的临时文件。
 

@@ -32,7 +32,7 @@
 - [便携版 `caj2pdf-py-0.1.0-win64-portable.zip`](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/caj2pdf-py-0.1.0-win64-portable.zip)
 - [校验和 `SHA256SUMS.txt`](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/SHA256SUMS.txt)
 
-本程序已内置完整运行环境，**无需安装 Python**。桌面窗口模式需要 Microsoft Edge WebView2 运行时（Windows 11 已自带，Windows 10 通常已随系统更新自带）。
+本程序已内置完整运行环境，**无需安装 Python**。
 
 在下载目录打开 PowerShell，执行：
 
