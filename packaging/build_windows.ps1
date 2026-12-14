@@ -117,7 +117,7 @@ $Lines = foreach ($File in $Artifacts) {
     $Name = Split-Path -Leaf $File
     "$Hash  $Name"
 }
-Set-Content -Path $ChecksumFile -Value $Lines -Encoding ASCII
+[System.IO.File]::WriteAllText($ChecksumFile, ($Lines -join [char]10) + [char]10, [System.Text.Encoding]::ASCII)
 
 Write-Host ''
 Write-Host 'Build completed:'
