@@ -24,7 +24,7 @@
 
 ## 2. 准备版本
 
-更新 `pyproject.toml` 中的 `version`，并同步 `CHANGELOG.md`。随后提交版本变更：
+更新 `pyproject.toml` 中的 `version`，并同步 `CHANGELOG.md`、`README.md` 和 `docs/USER_GUIDE.md` 中的版本号与 Release 下载链接。随后提交版本变更：
 
 ```bash
 VERSION='x.y.z'
