@@ -145,6 +145,7 @@ test -n "$RELEASE_ID" && test "$RELEASE_ID" != null
 - 若同一标签的 Release 已存在，可改用 `GET /$REPO/-/releases/tags/$TAG` 获取现有 `id`，不要重复创建。
 - 请求应携带 `Accept: application/json`。
 - Release 描述应包含便携包文件名、解压使用方法、字体提示和便携包 SHA256。
+- 覆盖已有 Release 的便携包后，必须通过 `PATCH /$REPO/-/releases/$RELEASE_ID` 同步更新描述中的 SHA256；只重新上传文件会导致描述与产物不一致。
 
 ## 7. 上传发布附件
 
