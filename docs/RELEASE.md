@@ -4,7 +4,7 @@
 
 - 仓库：https://cnb.cool/boris007/caj2pdf-py
 - Release 列表：https://cnb.cool/boris007/caj2pdf-py/-/releases
-- 当前 Release：https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.1.1
+- 当前 Release：https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.1.2
 - CNB OpenAPI 规范：https://api.cnb.cool/swagger.json
 
 > **重要**：仓库中的 `.github/workflows/release.yml` 是 GitHub Actions 语法，在 cnb.cool 上不会运行。GitHub 发布成功后按第 5–8 节镜像和回读核验。两站同一标签必须指向同一提交。

@@ -26,15 +26,15 @@
 
 ### 1. 下载与校验
 
-前往 [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)，或直接下载 [v0.1.1 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.1/caj2pdf-py-0.1.1-win64-portable.zip)。
+前往 [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)，或直接下载 [v0.1.2 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.2/caj2pdf-py-0.1.2-win64-portable.zip)。
 
 在下载目录打开 PowerShell，执行：
 
 ```powershell
-Get-FileHash .\caj2pdf-py-0.1.1-win64-portable.zip -Algorithm SHA256
+Get-FileHash .\caj2pdf-py-0.1.2-win64-portable.zip -Algorithm SHA256
 ```
 
-比较输出的 `Hash` 与 CNB 发布说明中的 SHA256。也可从 [GitHub 发布页](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.1) 下载同一份便携包和 `SHA256SUMS.txt`，核对便携包对应的那一行。程序未使用商业代码签名；若 SmartScreen 提示“未知发布者”，请先完成校验，再决定是否选择“更多信息 → 仍要运行”。
+比较输出的 `Hash` 与 CNB 发布说明中的 SHA256。也可从 [GitHub 发布页](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.2) 下载同一份便携包和 `SHA256SUMS.txt`，核对便携包对应的那一行。程序未使用商业代码签名；若 SmartScreen 提示“未知发布者”，请先完成校验，再决定是否选择“更多信息 → 仍要运行”。
 
 > **v0.1.0 安装版用户请先备份。** 原版卸载程序会清理安装文件夹。若曾将论文、输出文件或其他个人文件放在其中，请先移到安装目录之外，再卸载或升级。便携版不使用卸载程序。v0.1.1 安装版改为只卸载程序文件，升级时旧版独有文件可能留在目录内。
 

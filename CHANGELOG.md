@@ -2,7 +2,7 @@
 
 All notable changes to `caj2pdf-py` are documented here.
 
-## Unreleased
+## [0.1.2] - 2026-12-26
 
 - Batch conversion reports unavailable output directories as retryable failures.
 - Concurrent jobs using the same output name respect Skip and Rename at the point

@@ -4,20 +4,25 @@
 
 项目已完成阶段 0–8 全部里程碑（`0.1.0`），详细进度见 `PROGRESS.md`，面向最终用户的简明使用说明见 `docs/USER_GUIDE.md`。
 
+## v0.1.2 批量转换改进
+
+- 多个任务同时生成同名 PDF 时，选择「自动重命名」可以保留每份结果，选择「跳过」则保留先完成的文件。只有选择「覆盖」才允许替换已有结果。
+- 输出目录不可写或被文件占用时，任务会标记为失败。更正目录后可以直接重试，无需重启程序。
+
 ## 下载（无需 Python）
 
 Windows 64 位用户可直接下载已内置运行环境的便携包，**无需安装 Python**：
 
-- [GitHub 下载页与 SHA256SUMS.txt](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.1)
+- [GitHub 下载页与 SHA256SUMS.txt](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.2)
 - [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)
-- [v0.1.1 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.1/caj2pdf-py-0.1.1-win64-portable.zip)
+- [v0.1.2 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.2/caj2pdf-py-0.1.2-win64-portable.zip)
 
 解压后双击 `caj2pdf-gui.exe` 即可使用；命令行使用 `caj2pdf-py.exe`。数据保存在同级 `.\data` 目录，不再使用时直接删除整个解压文件夹即可。
 
 下载后可在 PowerShell 中校验文件完整性：
 
 ```powershell
-Get-FileHash .\caj2pdf-py-0.1.1-win64-portable.zip -Algorithm SHA256
+Get-FileHash .\caj2pdf-py-0.1.2-win64-portable.zip -Algorithm SHA256
 ```
 
 将输出中的 `Hash` 与 CNB 发布说明或 GitHub 发布页的 `SHA256SUMS.txt` 中对应便携包的 SHA256 比较。程序未购买商业代码签名证书，Windows SmartScreen 可能提示“未知发布者”，请先核对哈希再决定是否运行。
@@ -45,7 +50,7 @@ Get-FileHash .\caj2pdf-py-0.1.1-win64-portable.zip -Algorithm SHA256
 - `--ttkn-response-file FILE`：从指定文件读取区分大小写的 32 位十六进制 ASCII TTKN 响应串，用于解密已测量的 TTKN 加密 PDF（不访问网络；拒绝 `-` 与空路径；响应内容不会出现在错误信息中；同步保护该文件不被 `--output` 覆盖）。
 - `-f, --force`：允许覆盖已存在的输出文件（默认拒绝覆盖，含悬空符号链接；即使指定 `--force` 也拒绝覆盖与输入、响应文件或已打开字体相同的文件）。
 
-当前版本（`0.1.1`，已完成全部 0–8 阶段）支持：
+当前版本（`0.1.2`，已完成全部 0–8 阶段）支持：
 - **CAJ（`CAJ\0`）文档**：页表与 308 字节 GB18030 目录严格校验、无头 PDF 片段流式扫描与经典 xref 重建、缺失 `/Pages` 树合成（无 `/MediaBox` 时对齐 CAJViewer 使用 Letter `[0 0 612 792]` 兜底）、全部已测量无损损坏修复（`epilogue`、`empty_form`、`orphan`、`catalog_recovery`、`pattern_matrix`、`source_path`、`stream_substitution`、`link_repair` 及跨行前缀/间接 `/Length` 重试），以及 `--allow-damaged` 空白页兜底。
 - **PDF 文档**：结构校验、纯净 PDF 逐字节原样复制、尾部 `WebFastLoad*` 元数据剥离、已测量重复 `/MediaBox` / `stream\r` / 孤立间隙 / 过期 `/Parent` / 目录链表 / 等价透明度资源 / 嵌套空 Form 增量修复，以及基于显式响应串的 **TTKN 加密 PDF** 流式解密。
 - **KDH 文档**：头部签名与版本校验、偏移 `254` 起 6 字节循环异或（`FZHMEI`）按需解码、有界 `startxref`/`%%EOF` 定位与完整 PDF 校验修复。

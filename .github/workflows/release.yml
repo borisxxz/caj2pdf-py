@@ -79,6 +79,8 @@ jobs:
           fail_on_unmatched_files: true
           overwrite_files: false
           body: |
+            批量转换时，两个同名任务遇到冲突会按所选策略跳过或自动重命名。要保留每个结果，请选择自动重命名。
+            自定义输出目录不可用时，任务会显示失败。修改目录后即可重试，无需重启。
             Windows x64 提供便携 ZIP 和安装版 EXE。下载后请核对 SHA256SUMS.txt 中对应文件的摘要。
             如使用 v0.1.0 安装版，请在卸载或升级前将个人文件移出安装目录，旧版卸载程序会清理整个目录。
             文字页字体路径可以留空，程序将按需检查 CAJ2PDF_FONT_DIRS 和 CAJViewer。本软件不分发字体。
