@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import re
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -92,20 +93,20 @@ def plan_output(
     if candidate.resolve() == source_resolved:
         candidate = out_dir / f"{candidate.stem}.converted.pdf"
 
-    if candidate.exists():
+    if os.path.lexists(candidate):
         if settings.conflict_policy is ConflictPolicy.SKIP:
-            temp = _temp_path_for(candidate, job.id)
+            temp = _temp_path_for(candidate)
             return OutputPlan(output_path=candidate, temp_path=temp, skip_existing=True)
         if settings.conflict_policy is ConflictPolicy.RENAME:
             candidate = _next_available_path(candidate, avoid=source_resolved)
 
-    temp = _temp_path_for(candidate, job.id)
+    temp = _temp_path_for(candidate)
     return OutputPlan(output_path=candidate, temp_path=temp, skip_existing=False)
 
 
-def _temp_path_for(final_path: Path, job_id: str) -> Path:
-    short_id = job_id[:8] if job_id else "tmp"
-    return final_path.with_name(f".{final_path.stem}.{short_id}.caj2pdf.tmp")
+def _temp_path_for(final_path: Path) -> Path:
+    # Keep staging names short even when the source is near the component limit.
+    return final_path.with_name(f".{uuid.uuid4().hex}.caj2pdf.tmp")
 
 
 def _next_available_path(base: Path, *, avoid: Path) -> Path:
@@ -115,7 +116,7 @@ def _next_available_path(base: Path, *, avoid: Path) -> Path:
     index = 1
     while True:
         candidate = parent / f"{stem} ({index}){suffix}"
-        if not candidate.exists() and candidate.resolve() != avoid:
+        if not os.path.lexists(candidate) and candidate.resolve() != avoid:
             return candidate
         index += 1
 
@@ -133,9 +134,13 @@ def remove_temp_file(path: str | Path | None) -> bool:
 
 
 def commit_temp_file(temp_path: Path, output_path: Path, *, allow_overwrite: bool) -> None:
-    """Atomically promote `temp_path` to `output_path`."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    if not allow_overwrite and output_path.exists():
+    """Leave staging intact on collision so the caller can retry with another name."""
+    if allow_overwrite:
+        os.replace(temp_path, output_path)
+    elif os.name == "nt":
+        # Windows rename is atomic and refuses an existing destination.
+        os.rename(temp_path, output_path)
+    else:
+        # POSIX rename replaces files. Link the completed sibling exclusively instead.
+        os.link(temp_path, output_path)
         remove_temp_file(temp_path)
-        raise FileExistsError(f"destination already exists: {output_path}")
-    os.replace(temp_path, output_path)

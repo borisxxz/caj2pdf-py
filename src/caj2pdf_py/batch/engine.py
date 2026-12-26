@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 import uuid
@@ -690,29 +689,16 @@ class BatchEngine:
             return
         settings = self.store.load_settings()
         cancellation = EventCancellation(cancel_event)
-        plan = plan_output(job, settings, self.outputs_dir)
 
-        if plan.skip_existing:
-            job.output_path = str(plan.output_path)
+        def skip_existing(path: Path) -> None:
+            job.output_path = str(path)
             job.temp_path = None
             job.status = JobStatus.SKIPPED
             job.progress = 1.0
             job.error_message = None
             self.store.update_job(
-                job, log_entry=("INFO", f"目标文件已存在，按设置跳过：{plan.output_path.name}")
+                job, log_entry=("INFO", f"目标文件已存在，按设置跳过：{path.name}")
             )
-            self._wake()
-            self._notify_listeners()
-            return
-
-        temp_path = plan.temp_path
-        output_path = plan.output_path
-        temp_path.parent.mkdir(parents=True, exist_ok=True)
-        job.temp_path = str(temp_path)
-        job.error_message = None
-        self.store.update_job(
-            job, log_entry=("INFO", f"开始转换 -> {output_path.name}")
-        )
 
         last_reported = 0.0
 
@@ -727,12 +713,23 @@ class BatchEngine:
                 self._notify_listeners()
 
         conv_report: ConversionReport | None = None
+        temp_path: Path | None = None
         try:
             if cancel_event.is_set():
                 raise OperationCancelledError()
-            # Pre-create the temporary file so cancellation cleanup is always exercised.
-            with open(temp_path, "wb"):
+            plan = plan_output(job, settings, self.outputs_dir)
+            output_path = plan.output_path
+            if plan.skip_existing:
+                skip_existing(output_path)
+                return
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            # Only clean up a staging file actually created by this worker.
+            with plan.temp_path.open("xb"):
                 pass
+            temp_path = plan.temp_path
+            job.temp_path = str(temp_path)
+            job.error_message = None
+            self.store.update_job(job, log_entry=("INFO", f"开始转换 -> {output_path.name}"))
             if self._converter is default_converter:
                 conv_report = default_converter(
                     job,
@@ -748,28 +745,34 @@ class BatchEngine:
                 conv_report = self._converter(
                     job, temp_path, self.limits, cancellation, report_progress
                 )
-            if cancel_event.is_set():
-                raise OperationCancelledError()
-            commit_temp_file(
-                temp_path,
-                output_path,
-                allow_overwrite=(settings.conflict_policy is ConflictPolicy.OVERWRITE),
-            )
+            out_size = temp_path.stat().st_size
+            while True:
+                if cancel_event.is_set():
+                    raise OperationCancelledError()
+                try:
+                    commit_temp_file(
+                        temp_path,
+                        output_path,
+                        allow_overwrite=(settings.conflict_policy is ConflictPolicy.OVERWRITE),
+                    )
+                    break
+                except FileExistsError:
+                    # Another worker can publish after planning. Reuse this completed PDF.
+                    if settings.conflict_policy is ConflictPolicy.SKIP:
+                        skip_existing(output_path)
+                        return
+                    if settings.conflict_policy is not ConflictPolicy.RENAME:
+                        raise
+                    new_path = plan_output(job, settings, self.outputs_dir).output_path
+                    if new_path == output_path:
+                        raise
+                    output_path = new_path
         except OperationCancelledError:
             remove_temp_file(temp_path)
             job.temp_path = None
             job.status = JobStatus.CANCELLED
             job.progress = 0.0
             self.store.update_job(job, log_entry=("WARN", "转换已取消，临时文件已清理"))
-        except FileExistsError:
-            remove_temp_file(temp_path)
-            job.temp_path = None
-            job.output_path = str(output_path)
-            job.status = JobStatus.SKIPPED
-            job.progress = 1.0
-            self.store.update_job(
-                job, log_entry=("INFO", f"目标文件已存在，按设置跳过：{output_path.name}")
-            )
         except Caj2pdfError as exc:
             remove_temp_file(temp_path)
             job.temp_path = None
@@ -827,7 +830,6 @@ class BatchEngine:
                         job.warnings.append(msg)
                         existing.add(msg)
                 job.warning_count = max(job.warning_count, len(job.warnings))
-            out_size = output_path.stat().st_size if os.path.exists(output_path) else 0
             self.store.update_job(
                 job,
                 log_entry=("INFO", f"转换完成：{output_path.name}（{out_size:,} 字节）"),

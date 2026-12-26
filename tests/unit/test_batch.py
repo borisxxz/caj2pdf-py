@@ -270,6 +270,63 @@ def test_engine_inspect_convert_skip_and_retry(tmp_path: Path) -> None:
         assert (work_dir / "valid (1).pdf").is_file()
 
 
+def test_unusable_output_directory_can_be_corrected_and_retried(tmp_path: Path) -> None:
+    source = tmp_path / "doc.hn"
+    source.write_bytes(image_hn_with_bookmarks(1))
+    blocked = tmp_path / "output"
+    blocked.write_bytes(b"keep")
+
+    def convert(job, temp, *args):
+        temp.write_bytes(b"converted")
+
+    with BatchEngine(tmp_path / "state", converter=convert) as engine:
+        cfg = BatchSettings(output_mode=OutputMode.CUSTOM_DIR, output_dir=str(blocked))
+        engine.update_settings(cfg)
+        job = engine.enqueue_files([source])[0]
+        engine.start()
+        assert engine.wait_idle(10)
+        failed = engine.get_job(job.id)
+        assert failed.status == JobStatus.FAILED and failed.error_message
+        assert blocked.read_bytes() == b"keep"
+        cfg.output_dir = str(tmp_path / "fixed")
+        engine.update_settings(cfg)
+        assert engine.retry_job(job.id)
+        assert engine.wait_idle(10)
+        assert engine.get_job(job.id).status == JobStatus.COMPLETED
+        assert (tmp_path / "fixed/doc.pdf").read_bytes() == b"converted"
+
+
+@pytest.mark.parametrize("policy", [ConflictPolicy.SKIP, ConflictPolicy.RENAME])
+def test_simultaneous_same_name_jobs_do_not_replace_each_other(
+    tmp_path: Path, policy: ConflictPolicy
+) -> None:
+    inputs = [tmp_path / "same.hn", tmp_path / "same.c8"]
+    inputs[0].write_bytes(image_hn_with_bookmarks(1))
+    inputs[1].write_bytes(image_c8())
+    # Both workers must have already chosen the same output path.
+    ready = threading.Barrier(2, timeout=10)
+
+    def convert(job, temp, *args):
+        temp.write_bytes(job.source_name.encode())
+        ready.wait()
+
+    with BatchEngine(tmp_path / "state", converter=convert) as engine:
+        engine.update_settings(BatchSettings(conflict_policy=policy, concurrency=2))
+        engine.enqueue_files(inputs)
+        engine.start()
+        assert engine.wait_idle(15)
+        jobs = engine.list_jobs()
+        done = [job for job in jobs if job.status == JobStatus.COMPLETED]
+        if policy is ConflictPolicy.RENAME:
+            assert {Path(job.output_path).name for job in done} == {"same.pdf", "same (1).pdf"}
+        else:
+            assert len(done) == 1
+            assert sum(job.status == JobStatus.SKIPPED for job in jobs) == 1
+        for job in done:
+            assert Path(job.output_path).read_bytes() == job.source_name.encode()
+        assert not list(tmp_path.glob("*.tmp"))
+
+
 def test_engine_cancellation_leaves_no_temporary_files(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     docs_dir = tmp_path / "docs"

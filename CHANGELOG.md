@@ -2,6 +2,12 @@
 
 All notable changes to `caj2pdf-py` are documented here.
 
+## Unreleased
+
+- Batch conversion reports unavailable output directories as retryable failures.
+- Concurrent jobs using the same output name respect Skip and Rename at the point
+  of publication, including when another worker finishes during conversion.
+
 ## [0.1.1] - 2026-12-26
 
 - Batch conversion now resolves blank font settings when a native text page needs
