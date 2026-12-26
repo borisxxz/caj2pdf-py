@@ -452,7 +452,9 @@ def test_engine_default_converter_converts_hna_and_marks_unsupported(tmp_path: P
         engine.enqueue_files([ok_path, unknown_rec_path, hnb_path])
         assert engine.wait_idle(timeout=5.0)
         engine.start()
-        assert engine.wait_idle(timeout=10.0)
+        # This first conversion may compile both JBIG kernels with a cold Numba
+        # cache. Keep the original 10 s bound on the warm conversion below.
+        assert engine.wait_idle(timeout=90.0)
 
         by_name = {j.source_name: j for j in engine.list_jobs()}
         assert by_name["ok.hn"].status is JobStatus.COMPLETED

@@ -33,6 +33,7 @@ from .models import (
     JobStatus,
     QueueStats,
     default_data_dir,
+    resolve_font_dir,
 )
 from .naming import commit_temp_file, plan_output, remove_temp_file
 from .store import BatchStore
@@ -94,11 +95,12 @@ def default_converter(
             if fmt in (InputFormat.HN, InputFormat.C8):
                 mode = native_font_mode(source, limits, progress)
                 if mode in (0, 2):
-                    cleaned = font_dir.strip()
+                    cleaned = resolve_font_dir(font_dir)
                     if not cleaned:
                         raise invalid(
                             "原生文字页需要外部字体目录（如 CAJViewer 的 Resource\\cajfonts），"
-                            "请在设置中配置字体目录"
+                            "请在「设置」指定完整目录或设置 CAJ2PDF_FONT_DIRS 后重试。"
+                            "自备字体目录需同时含 cjk.* 和 latin.*。"
                         )
                     try:
                         opened_fonts = open_fonts_from_dir(

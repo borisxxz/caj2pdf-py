@@ -21,10 +21,9 @@ from ..batch.models import (
     QueueStats,
     ThemeMode,
     default_data_dir,
-    detect_default_font_dir,
+    resolve_font_dir,
 )
 from ..batch.naming import render_output_filename
-from ..fonts import find_env_font_dir
 from .delivery import DesktopResultDelivery, WebResultDelivery
 from .intake import DesktopFileIntake, IntakeResult, WebFileIntake
 
@@ -442,13 +441,15 @@ def register_ui(
                         ).classes("flex-1")
 
                         def auto_fill_fonts() -> None:
-                            detected = find_env_font_dir() or detect_default_font_dir()
+                            detected = resolve_font_dir()
                             if detected:
                                 font_input.value = detected
                                 ui.notify(f"已识别本机字体目录：{detected}", type="positive")
                             else:
                                 ui.notify(
-                                    "未检测到 CAJ2PDF_FONT_DIRS 或完整 CAJViewer 字体目录",
+                                    "未检测到字体。原生文字页请指定 CAJViewer 的 "
+                                    "Resource\\cajfonts，或含 cjk.* 和 latin.* 的目录。"
+                                    "图像页无需配置字体。",
                                     type="info",
                                 )
 
@@ -700,7 +701,7 @@ def register_ui(
                     ui.label(f"并发数量：{cfg.concurrency}").classes(
                         "text-xs text-slate-600 dark:text-slate-400"
                     )
-                    font_state = "已配置" if cfg.font_dir else "系统自动发现"
+                    font_state = "已配置" if cfg.font_dir else "按需自动检测"
                     ui.label(f"字体目录：{font_state}").classes(
                         "text-xs text-slate-600 dark:text-slate-400"
                     )

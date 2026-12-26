@@ -26,15 +26,17 @@
 
 ### 1. 下载与校验
 
-前往 [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)，或直接下载 [v0.1.0 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.0/caj2pdf-py-0.1.0-win64-portable.zip)。
+前往 [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)，或直接下载 [v0.1.1 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.1/caj2pdf-py-0.1.1-win64-portable.zip)。
 
 在下载目录打开 PowerShell，执行：
 
 ```powershell
-Get-FileHash .\caj2pdf-py-0.1.0-win64-portable.zip -Algorithm SHA256
+Get-FileHash .\caj2pdf-py-0.1.1-win64-portable.zip -Algorithm SHA256
 ```
 
-比较输出的 `Hash` 与 Release 描述中公布的 SHA256。程序未使用商业代码签名；若 SmartScreen 提示“未知发布者”，请先完成校验，再决定是否选择“更多信息 → 仍要运行”。
+比较输出的 `Hash` 与 CNB 发布说明中的 SHA256。也可从 [GitHub 发布页](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.1) 下载同一份便携包和 `SHA256SUMS.txt`，核对便携包对应的那一行。程序未使用商业代码签名；若 SmartScreen 提示“未知发布者”，请先完成校验，再决定是否选择“更多信息 → 仍要运行”。
+
+> **v0.1.0 安装版用户请先备份。** 原版卸载程序会清理安装文件夹。若曾将论文、输出文件或其他个人文件放在其中，请先移到安装目录之外，再卸载或升级。便携版不使用卸载程序。v0.1.1 安装版改为只卸载程序文件，升级时旧版独有文件可能留在目录内。
 
 ### 2. 免安装便携版
 
@@ -117,7 +119,7 @@ Get-FileHash .\caj2pdf-py-0.1.0-win64-portable.zip -Algorithm SHA256
 
 1. **自动检测本机 CAJViewer（推荐）**：若电脑已安装 CAJViewer 9.0（包含完整 9 个 `HG*_CNKI` 字体文件），程序会自动识别 `...\TTKN\CAJViewer*\Resource\cajfonts` 及 Windows `simsun.ttc`（若需禁用请传 `--no-system-fonts`）。
 2. **环境变量 `CAJ2PDF_FONT_DIRS`**：设置为字体目录或外置 `caj2pdf-fonts-v1.bin` 路径（多个路径用 `;` 分隔）。
-3. **图形界面设置**：在「设置 → 文字页字体目录」中填写路径或点击「自动检测」。
+3. **图形界面设置**：在「设置 → 文字页字体目录」中填写路径，或点击「自动检测」将找到的路径填入设置。留空时，每次转换原生文字页都会依次检查环境变量和本机 CAJViewer。已保存的路径优先，搬迁电脑后如路径失效，请先清空旧值再保存并重试。
 4. **自定义角色目录（`--fonts DIR`）**：目录内至少包含 `cjk.ttf`（或 `.otf`/`.ttc`）与 `latin.ttf`，可选 `alternate-latin`、`decoration`、`symbols`、`latin-state3`、`latin-state28`、`latin-state31`、`cjk-sans`、`cjk-kai`、`cjk-system`。也可通过 `--font-cjk FILE[#N]` 等参数逐角色指定（支持 TTC 集合面索引 `#N`）。
 
 ---

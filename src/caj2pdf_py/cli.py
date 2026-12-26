@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, cast
 
-from .batch.models import detect_default_font_dir
+from .batch.models import resolve_font_dir
 from .core.convert import (
     FONTS_REQUIRE_HNC8,
     ConvertOptions,
@@ -61,7 +61,6 @@ from .fonts import (
     CliFontSpec,
     FontLoadError,
     OpenedFonts,
-    find_env_font_dir,
     is_preset_font_source,
     open_cli_fonts,
     open_fonts_from_dir,
@@ -143,7 +142,7 @@ Options:
       --decoration-font-identity NAME:HEX  Expected decoration font name and 8-hex checksum
       --symbol-glyph CODE=CHAR             Explicit HN-B mode-0 symbol alias (4-hex code)
       --symbol-font-identity NAME:HEX      Expected symbols font name and 8-hex checksum
-      --no-system-fonts                    Disable automatic local CAJViewer font discovery
+      --no-system-fonts                    Disable CAJ2PDF_FONT_DIRS and local font discovery
   -f, --force                              Overwrite an existing output file
   -h, --help                               Print help
   -V, --version                            Print version"""
@@ -611,7 +610,7 @@ def _version() -> str:
     try:
         return importlib.metadata.version("caj2pdf-py")
     except importlib.metadata.PackageNotFoundError:
-        return "0.1.0"
+        return "0.1.1"
 
 
 def _io_error_text(error: OSError) -> str:
@@ -952,20 +951,30 @@ def _run_convert(
                     else:
                         opened_fonts = open_cli_fonts(fspec, mode, limits, cancellation)
                         protected.extend(opened_fonts.protected)
-            elif not fspec.no_system_fonts:
+            else:
                 mode = native_font_mode(source, limits, progress)
                 if mode in (0, 2):
-                    auto_dir = find_env_font_dir() or detect_default_font_dir()
-                    if auto_dir:
-                        opened_fonts = open_fonts_from_dir(
-                            Path(auto_dir),
-                            mode,
-                            limits,
-                            cancellation,
-                            embedding=FontEmbedding.SUBSET,
-                            is_auto=True,
+                    auto_dir = "" if fspec.no_system_fonts else resolve_font_dir()
+                    if not auto_dir:
+                        detail = (
+                            "automatic discovery disabled by --no-system-fonts"
+                            if fspec.no_system_fonts
+                            else "no fonts found via CAJ2PDF_FONT_DIRS or CAJViewer"
                         )
-                        protected.extend(opened_fonts.protected)
+                        raise FontLoadError(
+                            f"native C8/HN-B text requires external fonts ({detail}). "
+                            "Use --fonts DIR with CAJViewer Resource/cajfonts or "
+                            "a directory containing both cjk.* and latin.*."
+                        )
+                    opened_fonts = open_fonts_from_dir(
+                        Path(auto_dir),
+                        mode,
+                        limits,
+                        cancellation,
+                        embedding=FontEmbedding.SUBSET,
+                        is_auto=True,
+                    )
+                    protected.extend(opened_fonts.protected)
         except FontLoadError as error:
             return _diagnose(
                 stderr,

@@ -48,12 +48,12 @@ if ($Clean) {
 
 $IconPath = Join-Path $ScriptDir 'caj2pdf.ico'
 if (-not (Test-Path $IconPath)) {
-    uv run python (Join-Path $ScriptDir 'generate_icon.py')
+    uv run --locked python (Join-Path $ScriptDir 'generate_icon.py')
     if ($LASTEXITCODE -ne 0) { throw "generate_icon.py failed (exit $LASTEXITCODE)" }
 }
 
 Write-Host '[1/4] Running PyInstaller...'
-uv run --group packaging pyinstaller --noconfirm --clean (Join-Path $ScriptDir 'caj2pdf.spec')
+uv run --locked --group packaging pyinstaller --noconfirm --clean (Join-Path $ScriptDir 'caj2pdf.spec')
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed (exit $LASTEXITCODE)" }
 
 if (-not (Test-Path (Join-Path $BundleDir 'caj2pdf-py.exe'))) {
@@ -118,6 +118,8 @@ $Lines = foreach ($File in $Artifacts) {
     "$Hash  $Name"
 }
 [System.IO.File]::WriteAllText($ChecksumFile, ($Lines -join [char]10) + [char]10, [System.Text.Encoding]::ASCII)
+uv run --locked --group packaging python (Join-Path $ScriptDir 'verify_portable.py') --dist $DistRoot
+if ($LASTEXITCODE -ne 0) { throw 'Portable ZIP verification failed' }
 
 Write-Host ''
 Write-Host 'Build completed:'

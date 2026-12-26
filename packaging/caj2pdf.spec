@@ -158,10 +158,17 @@ gui_exe = EXE(
     icon=ICON_ARG,
 )
 
+# Analysis hooks add distribution metadata automatically. Filter at the final
+# collection point so an editable install never ships workspace paths or caches.
+runtime_data = [
+    entry for entry in cli_a.datas
+    if Path(entry[0]).name not in {"direct_url.json", "uv_build.json", "uv_cache.json"}
+]
+
 coll = COLLECT(
     cli_exe,
     cli_a.binaries,
-    cli_a.datas,
+    runtime_data,
     gui_exe,
     strip=False,
     upx=False,

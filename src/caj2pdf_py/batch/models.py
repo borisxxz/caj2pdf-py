@@ -140,7 +140,7 @@ def detect_default_font_dir() -> str:
     """Locate an installed CAJViewer `Resource/cajfonts` directory if present.
 
     No fonts are bundled with the application; this only checks standard local
-    installation paths on the user's machine to pre-populate the setting.
+    installation paths on the user's machine when fonts are needed.
     """
     candidates: list[Path] = []
     if sys.platform == "win32":
@@ -155,9 +155,9 @@ def detect_default_font_dir() -> str:
             if not raw_root:
                 continue
             ttkn = Path(raw_root) / "TTKN"
-            if not ttkn.is_dir():
-                continue
             try:
+                if not ttkn.is_dir():
+                    continue
                 subdirs = sorted(ttkn.iterdir(), reverse=True)
             except OSError:
                 continue
@@ -179,6 +179,13 @@ def detect_default_font_dir() -> str:
     return ""
 
 
+def resolve_font_dir(configured: str = "") -> str:
+    """Use the user's explicit selection, otherwise discover fonts at conversion time."""
+    from ..fonts import find_env_font_dir
+
+    return configured.strip() or find_env_font_dir() or detect_default_font_dir()
+
+
 @dataclass
 class BatchSettings:
     """User-configurable batch processing and LAN/web options."""
@@ -189,7 +196,7 @@ class BatchSettings:
     conflict_policy: ConflictPolicy = ConflictPolicy.SKIP
     keep_bookmarks: bool = True
     allow_damaged: bool = False
-    font_dir: str = field(default_factory=detect_default_font_dir)
+    font_dir: str = ""
     concurrency: int = 2
     theme: ThemeMode = ThemeMode.LIGHT
     access_password: str = ""

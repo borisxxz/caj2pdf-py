@@ -2,7 +2,7 @@
 ; Zero document fonts and zero document samples are included.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.1.1"
 #endif
 
 #define MyAppName "caj2pdf-py"
@@ -26,6 +26,8 @@ OutputBaseFilename={#MyAppName}-{#MyAppVersion}-win64-setup
 SetupIconFile=caj2pdf.ico
 UninstallDisplayName={#MyAppDisplayName}
 UninstallDisplayIcon={app}\{#MyAppGuiExe}
+; Do not inherit v0.1.0's recursive {app} deletion rule on in-place upgrades.
+UninstallLogMode=overwrite
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
@@ -60,11 +62,10 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppGuiExe}"; WorkingDir
 [Run]
 Filename: "{app}\{#MyAppGuiExe}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
 
-[UninstallDelete]
-; Ensure any runtime sidecar files created under the install directory are removed.
-Type: filesandordirs; Name: "{app}"
-
 [Code]
+const
+  InstallStateKey = 'Software\Boris007\{#MyAppName}';
+
 function EnvRootKey: Integer;
 begin
   if IsAdminInstallMode then
@@ -96,41 +97,33 @@ begin
     Exit;
   if (Length(CurrentPath) > 0) and (CurrentPath[Length(CurrentPath)] <> ';') then
     CurrentPath := CurrentPath + ';';
-  RegWriteExpandStringValue(EnvRootKey, EnvSubKey, 'Path', CurrentPath + Dir);
+  if RegWriteExpandStringValue(EnvRootKey, EnvSubKey, 'Path', CurrentPath + Dir) then
+    RegWriteStringValue(EnvRootKey, InstallStateKey, 'ManagedPath', Dir);
 end;
 
 procedure RemoveDirFromPath(const Dir: string);
 var
-  CurrentPath, Remaining, Token, NewPath, Needle: string;
-  SepPos: Integer;
+  CurrentPath, ManagedPath: string;
+  EntryStart: Integer;
 begin
+  if not RegQueryStringValue(EnvRootKey, InstallStateKey, 'ManagedPath', ManagedPath) then
+    Exit;
+  if CompareText(Dir, ManagedPath) <> 0 then
+    Exit;
   if not RegQueryStringValue(EnvRootKey, EnvSubKey, 'Path', CurrentPath) then
     Exit;
-  Needle := Lowercase(Dir);
-  Remaining := CurrentPath;
-  NewPath := '';
-  while Length(Remaining) > 0 do
+  EntryStart := Pos(';' + Lowercase(Dir) + ';', ';' + Lowercase(CurrentPath) + ';');
+  if EntryStart > 0 then
   begin
-    SepPos := Pos(';', Remaining);
-    if SepPos > 0 then
-    begin
-      Token := Copy(Remaining, 1, SepPos - 1);
-      Remaining := Copy(Remaining, SepPos + 1, MaxInt);
-    end
+    if EntryStart > 1 then
+      Delete(CurrentPath, EntryStart - 1, Length(Dir) + 1)
     else
-    begin
-      Token := Remaining;
-      Remaining := '';
-    end;
-    if (Length(Token) > 0) and (Lowercase(Token) <> Needle) then
-    begin
-      if Length(NewPath) > 0 then
-        NewPath := NewPath + ';';
-      NewPath := NewPath + Token;
-    end;
+      Delete(CurrentPath, 1, Length(Dir) + 1);
+    if not RegWriteExpandStringValue(EnvRootKey, EnvSubKey, 'Path', CurrentPath) then
+      Exit;
   end;
-  if NewPath <> CurrentPath then
-    RegWriteExpandStringValue(EnvRootKey, EnvSubKey, 'Path', NewPath);
+  RegDeleteValue(EnvRootKey, InstallStateKey, 'ManagedPath');
+  RegDeleteKeyIfEmpty(EnvRootKey, InstallStateKey);
 end;
 
 function HasCmdSwitch(const Name: string): Boolean;

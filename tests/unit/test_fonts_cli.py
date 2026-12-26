@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import struct
 from pathlib import Path
 
@@ -227,7 +228,13 @@ def test_cli_substituted_glyph_warning_exits_zero(tmp_path: Path) -> None:
     ) == stderr.getvalue()
 
 
-def test_batch_default_converter_wires_font_dir(tmp_path: Path) -> None:
+def test_batch_default_converter_wires_font_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caj2pdf_py.batch import models
+
+    monkeypatch.delenv("CAJ2PDF_FONT_DIRS", raising=False)
+    monkeypatch.setattr(models, "detect_default_font_dir", lambda: "")
     recs = struct.pack("<HHHHHHHH", 0x8001, 500, 0x8002, 0x10A5, 300, 0xD6D0, 0x8004, 0)
     in_file = tmp_path / "native.caj"
     in_file.write_bytes(_make_native_doc(b"C8", recs))
@@ -252,6 +259,101 @@ def test_batch_default_converter_wires_font_dir(tmp_path: Path) -> None:
         job, tmp_out, Limits(), NEVER_CANCEL, lambda _p: None, font_dir=str(fdir)
     )
     assert "中" in pypdf.PdfReader(str(tmp_out)).pages[0].extract_text()
+
+    # Blank settings are dynamic. A valid environment entry wins over CAJViewer.
+    monkeypatch.setattr(models, "detect_default_font_dir", lambda: str(tmp_path / "absent"))
+    monkeypatch.setenv("CAJ2PDF_FONT_DIRS", f"{tmp_path / 'missing'}{os.pathsep}{fdir}")
+    assert models.BatchSettings().font_dir == ""
+    default_converter(job, tmp_out, Limits(), NEVER_CANCEL, lambda _p: None, font_dir="   ")
+    assert "中" in pypdf.PdfReader(str(tmp_out)).pages[0].extract_text()
+    with pytest.raises(MalformedError, match="does not exist"):
+        default_converter(
+            job, tmp_out, Limits(), NEVER_CANCEL, lambda _p: None, font_dir=str(tmp_path / "bad")
+        )
+
+    monkeypatch.delenv("CAJ2PDF_FONT_DIRS")
+    monkeypatch.setattr(models, "detect_default_font_dir", lambda: str(fdir))
+    default_converter(job, tmp_out, Limits(), NEVER_CANCEL, lambda _p: None)
+    assert "中" in pypdf.PdfReader(str(tmp_out)).pages[0].extract_text()
+
+
+@pytest.mark.parametrize("variant", [b"C8", b"HN"])
+def test_native_missing_fonts_guidance_and_opt_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: bytes
+) -> None:
+    from caj2pdf_py.batch import models
+
+    src = tmp_path / "原生文字.caj"
+    recs = struct.pack("<HHHHHHHH", 0x8001, 500, 0x8002, 0x10A5, 300, 0xD6D0, 0x8004, 0)
+    src.write_bytes(_make_native_doc(variant, recs, compact=variant == b"HN"))
+    out = tmp_path / "result.pdf"
+    out.write_bytes(b"existing result")
+    args = ["convert", str(src), "-o", str(out), "--force"]
+    monkeypatch.delenv("CAJ2PDF_FONT_DIRS", raising=False)
+    monkeypatch.setattr(models, "detect_default_font_dir", lambda: "")
+    err = io.BytesIO()
+    assert run(parse(args), None, io.BytesIO(), err, NEVER_CANCEL) == EXIT_FAILURE
+    assert b"--fonts DIR" in err.getvalue() and b"CAJ2PDF_FONT_DIRS" in err.getvalue()
+
+    for name in ("cjk.ttf", "latin.ttf"):
+        (tmp_path / name).write_bytes(bytes(drawing_font()))
+    monkeypatch.setenv("CAJ2PDF_FONT_DIRS", str(tmp_path))
+    err = io.BytesIO()
+    command = parse([*args, "--no-system-fonts"])
+    assert run(command, None, io.BytesIO(), err, NEVER_CANCEL) == EXIT_FAILURE
+    assert b"--no-system-fonts" in err.getvalue()
+    assert out.read_bytes() == b"existing result"
+    assert not list(tmp_path.glob("*.caj2pdf.tmp"))
+    assert run(parse(args), None, io.BytesIO(), io.BytesIO(), NEVER_CANCEL) == EXIT_SUCCESS
+    assert "中" in pypdf.PdfReader(str(out)).pages[0].extract_text()
+
+
+def test_batch_retry_discovers_fonts_without_restarting_or_rewriting_pdf(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_cli import _valid_minimal_pdf
+
+    from caj2pdf_py.batch import models
+    from caj2pdf_py.batch.engine import BatchEngine
+    from caj2pdf_py.batch.models import BatchSettings, JobStatus, OutputMode
+
+    monkeypatch.delenv("CAJ2PDF_FONT_DIRS", raising=False)
+    monkeypatch.setattr(models, "detect_default_font_dir", lambda: "")
+    native = tmp_path / "原生文字.c8"
+    recs = struct.pack("<HHHHHHHH", 0x8001, 500, 0x8002, 0x10A5, 300, 0xD6D0, 0x8004, 0)
+    native.write_bytes(_make_native_doc(b"C8", recs))
+    plain = tmp_path / "ordinary.pdf"
+    plain.write_bytes(_valid_minimal_pdf())
+    out = tmp_path / "out"
+    out.mkdir()
+    with BatchEngine(tmp_path / "state") as engine:
+        engine.update_settings(
+            BatchSettings(output_mode=OutputMode.CUSTOM_DIR, output_dir=str(out))
+        )
+        engine.enqueue_files([native, plain])
+        assert engine.wait_idle(timeout=15)
+        engine.start()
+        assert engine.wait_idle(timeout=15)
+        jobs = {job.source_name: job for job in engine.list_jobs()}
+        assert jobs[native.name].status == JobStatus.FAILED
+        assert "CAJ2PDF_FONT_DIRS" in jobs[native.name].error_message
+        assert not (out / "原生文字.pdf").exists()
+        assert jobs[plain.name].status == JobStatus.COMPLETED
+        converted_plain = out / plain.name
+        assert converted_plain.read_bytes() == plain.read_bytes()
+        previous_mtime = converted_plain.stat().st_mtime_ns
+
+        fonts = tmp_path / "外部字体"
+        fonts.mkdir()
+        for name in ("cjk.ttf", "latin.ttf"):
+            (fonts / name).write_bytes(bytes(drawing_font()))
+        monkeypatch.setenv("CAJ2PDF_FONT_DIRS", str(fonts))
+        assert engine.retry_failed() == 1
+        assert engine.wait_idle(timeout=15)
+        assert engine.get_job(jobs[native.name].id).status == JobStatus.COMPLETED
+        assert "中" in pypdf.PdfReader(str(out / "原生文字.pdf")).pages[0].extract_text()
+        assert converted_plain.stat().st_mtime_ns == previous_mtime
+        assert not list(out.glob("*.tmp"))
 
 
 def test_stage7_parity_regressions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,13 +1,13 @@
 # caj2pdf-py 发布维护指南
 
-本文说明如何为 caj2pdf-py 构建 Windows 发布包，并通过 CNB OpenAPI 手动创建 Release。
+每个版本只分发一份 Windows 便携 ZIP。正式发布使用 GitHub Actions 从标签构建的附件，CNB 镜像同一份 ZIP。安装包和校验清单留在 GitHub。可在本地独立打包验收，避免将本机的候选包与正式包混用。
 
 - 仓库：https://cnb.cool/boris007/caj2pdf-py
 - Release 列表：https://cnb.cool/boris007/caj2pdf-py/-/releases
-- 当前 Release：https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.1.0
+- 当前 Release：https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.1.1
 - CNB OpenAPI 规范：https://api.cnb.cool/swagger.json
 
-> **重要**：仓库中的 `.github/workflows/release.yml` 是 GitHub Actions 语法，在 cnb.cool 上不会运行。当前发布需要按本文手动完成。
+> **重要**：仓库中的 `.github/workflows/release.yml` 是 GitHub Actions 语法，在 cnb.cool 上不会运行。GitHub 发布成功后按第 5–8 节镜像和回读核验。两站同一标签必须指向同一提交。
 
 ## 1. 前置条件
 
@@ -28,13 +28,14 @@ VERSION='x.y.z'
 TAG="v$VERSION"
 REPO='boris007/caj2pdf-py'
 
-git add pyproject.toml CHANGELOG.md
+uv lock --check
+git add pyproject.toml uv.lock CHANGELOG.md README.md docs/USER_GUIDE.md docs/RELEASE.md packaging/caj2pdf.iss src/caj2pdf_py/cli.py
 git commit -m "chore(release): prepare $TAG"
 git tag -a "$TAG" -m "Release $TAG"
 git checkout "$TAG"
 ```
 
-先创建本地标签并检出，可确保最终发布产物确实来自该标签对应的提交。若后续校验失败，删除本地标签修正后再重建：
+提前同步 uv.lock 中本项目的版本、安装包默认版本以及 CLI 无元数据时的后备版本。先创建本地标签并检出，可确保最终发布产物确实来自该标签对应的提交。若后续校验失败，删除本地标签修正后再重建：
 
 ```bash
 git tag -d "$TAG"
@@ -45,21 +46,29 @@ git tag -d "$TAG"
 在标签对应的干净工作区中执行：
 
 ```powershell
-uv sync --group packaging
-uv run ruff check .
-uv run mypy
-uv run pytest -q
+uv sync --locked --group packaging
+uv run --locked --group packaging ruff check .
+uv run --locked --group packaging mypy
+uv run --locked --group packaging pytest -q
 powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Clean -SkipInstaller
 ```
 
 构建产物位于 `dist/`：
 
-- `caj2pdf-py-<version>-win64-portable.zip`：唯一上传到 Release 的附件。
-- `SHA256SUMS.txt`：仅在本地用于校验，不上传到 Release；把其中的便携包 SHA256 写进 Release 描述。
+- `caj2pdf-py-<version>-win64-portable.zip`：唯一上传到 CNB Release 的附件。
+- `SHA256SUMS.txt`：本地候选包校验清单，不上传到 CNB；CNB 发布说明使用从 GitHub 正式包中核对的 SHA256。
 
 `SHA256SUMS.txt` 由构建脚本以 LF 换行写出，可直接用于 Linux / Git Bash 的 `sha256sum -c`。
 
-## 4. 无 Python 冒烟测试
+## 4. 便携包验收
+
+以下命令只用于可信的本地构建。先核对 ZIP 内部目录、启动程序、依赖、版本元数据、禁带文件和 SHA-256，再从压缩包解压运行。合成样例覆盖中文及空格路径、文档识别、PDF 转换、缺少字体时的输出保护，以及回环 Web 首页和便携数据目录。
+
+```powershell
+uv run --locked --group packaging pytest -q tests/unit/portable_smoke.py
+```
+
+### 手动补充验证
 
 在新终端中临时移除 Python 路径，确认冻结产物不依赖系统 Python：
 
@@ -74,16 +83,40 @@ Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
 
 两条命令都必须成功。完成后关闭该终端或恢复 `PATH`。
 
-## 5. 推送提交与标签
+### 安装与卸载回归
 
-确认构建和冒烟测试均通过后。以下命令假设版本提交位于 `main`；若从其他分支发版，请将 `main` 替换为实际分支：
+在 GitHub 默认分支的 Release Windows 工作流中手动运行一次，可在托管的 Windows 临时环境预检安装包。手动运行只构建和校验，正式发布只接受匹配版本的标签推送。测试会校验安装包摘要，并在两个不同目录中模拟新安装和 PATH 已有相同目录的情况。卸载后应保留用户文件和原有 PATH。请勿在个人电脑执行此安装测试。
+
+原 v0.1.0 安装版把整个安装目录列为卸载删除目标。升级或卸载前请将自有文件另行备份。v0.1.1 不再添加整目录清理规则，并以新日志替换旧规则。旧版独有的文件可能仍保留，需要用户确认后再处理。卸载时若主动选择清理本地队列和设置，该选项仍然有效。
+
+## 5. 发布 GitHub 附件并准备 CNB 镜像
+
+先核实两个远端均为项目本人所有，且原有分支可快进。以下示例假定 GitHub 对应 github、CNB 对应 origin，当前发布提交已通过两个站点的主分支校验，且获得发布授权。将本地同一个带注释的标签推送到两站。GitHub 的发布工作流会根据标签构建。请勿移动旧标签或重新覆盖已公开的同名附件。
 
 ```bash
-git push origin main
+set -eu
+git push github "$TAG"
 git push origin "$TAG"
 ```
 
-不要移动已发布版本的标签。若发布内容有误，应发布新版本，而不是复用旧标签。
+等待 [GitHub 发布工作流](https://github.com/borisxxz/caj2pdf-py/actions/workflows/release.yml) 成功。在受信任的本地、版本匹配的源码目录中，用 Python 3.11 或更新版本运行以下只读校验。两个独立回读目录都使用新的临时位置。CNB 的上传输入固定为刚下载并校验的文件。
+
+```bash
+CHECK_DIR="$(mktemp -d)"
+GH_DIR="$CHECK_DIR/github"
+CNB_DIR="$CHECK_DIR/cnb"
+mkdir "$GH_DIR" "$CNB_DIR"
+PORTABLE_NAME="caj2pdf-py-$VERSION-win64-portable.zip"
+RELEASE_URL="https://github.com/borisxxz/caj2pdf-py/releases/download/$TAG"
+for FILE in "$PORTABLE_NAME" SHA256SUMS.txt; do
+  curl -fLsS -o "$GH_DIR/$FILE" "$RELEASE_URL/$FILE"
+done
+python packaging/verify_portable.py --dist "$GH_DIR" --tag "$TAG"
+ASSET="$GH_DIR/$PORTABLE_NAME"
+PORTABLE_SHA256="$(awk -v name="$PORTABLE_NAME" '$2==name {print $1}' "$GH_DIR/SHA256SUMS.txt")"
+```
+
+任何校验失败都应停止发布。校验清单若同时包含安装包，脚本会按精确文件名提取便携 ZIP 的校验行。CNB 成功发布后，对同一个标签的重复运行应首先核实两站附件和摘要。
 
 ## 6. 创建 CNB Release
 
@@ -97,9 +130,6 @@ test -n "$TOKEN" || { echo '未找到 CNB 凭据' >&2; exit 1; }
 创建 Release：
 
 ```bash
-PORTABLE_NAME="caj2pdf-py-$VERSION-win64-portable.zip"
-PORTABLE_SHA256="$(awk '{print $1}' dist/SHA256SUMS.txt)"
-
 RELEASE_BODY="$(cat <<EOF
 caj2pdf-py $VERSION — Windows 便携版（无需安装 Python）
 
@@ -145,21 +175,21 @@ test -n "$RELEASE_ID" && test "$RELEASE_ID" != null
 - 若同一标签的 Release 已存在，可改用 `GET /$REPO/-/releases/tags/$TAG` 获取现有 `id`，不要重复创建。
 - 请求应携带 `Accept: application/json`。
 - Release 描述应包含便携包文件名、解压使用方法、字体提示和便携包 SHA256。
-- 覆盖已有 Release 的便携包后，必须通过 `PATCH /$REPO/-/releases/$RELEASE_ID` 同步更新描述中的 SHA256；只重新上传文件会导致描述与产物不一致。
+- 已发布附件请勿覆盖。若需要修正已有说明中的错误校验值，请通过 `PATCH /$REPO/-/releases/$RELEASE_ID` 更新发布说明并重新核对附件。
 
 ## 7. 上传发布附件
 
 只对便携包执行“获取上传地址 → PUT 文件 → 确认上传”：
 
 ```bash
-ASSET="dist/caj2pdf-py-$VERSION-win64-portable.zip"
+python packaging/verify_portable.py --dist "$GH_DIR" --tag "$TAG"
 NAME="$(basename "$ASSET")"
 SIZE="$(stat -c %s "$ASSET")"
 
 UPLOAD_JSON="$(jq -n \
   --arg name "$NAME" \
   --argjson size "$SIZE" \
-  '{asset_name:$name,size:$size,overwrite:true}')"
+  '{asset_name:$name,size:$size,overwrite:false}')"
 
 RESP="$(curl -fsS -X POST \
   "https://api.cnb.cool/$REPO/-/releases/$RELEASE_ID/asset-upload-url" \
@@ -181,41 +211,22 @@ curl -fS -X POST "$VERIFY_URL" \
 
 便携包必须完成最后的 `verify_url` 请求，否则附件可能不会显示在 Release 页面。
 
-上传后清理非便携附件（如有），确保 Release 只保留便携包：
-
-```bash
-ASSETS_JSON="$(curl -fsS \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Accept: application/json" \
-  "https://api.cnb.cool/$REPO/-/releases/$RELEASE_ID")"
-
-for ASSET_ID in $(printf '%s' "$ASSETS_JSON" | jq -r --arg keep "$NAME" '(.assets // [])[] | select(.name != $keep) | .id'); do
-  curl -fS -X DELETE \
-    "https://api.cnb.cool/$REPO/-/releases/$RELEASE_ID/assets/$ASSET_ID" \
-    -H "Authorization: Bearer $TOKEN" \
-    -H "Accept: application/json"
-done
-```
-
 ## 8. 验证发布结果
 
-重新下载便携包并与本地校验和比对：
+从 CNB 独立回读便携包，比较文件名与文件内容，并核对发布说明的哈希。若已有额外附件，先确认其用途，禁止按名称批量删除。
 
 ```bash
-CHECK_DIR="$(mktemp -d)"
-
-NAME="caj2pdf-py-$VERSION-win64-portable.zip"
-curl -fLsS -o "$CHECK_DIR/$NAME" \
+NAME="$PORTABLE_NAME"
+curl -fLsS -o "$CNB_DIR/$NAME" \
   "https://cnb.cool/$REPO/-/releases/download/$TAG/$NAME"
-
-EXPECTED_SHA256="$(awk -v name="$NAME" '$2==name {print $1}' dist/SHA256SUMS.txt)"
-(cd "$CHECK_DIR" && printf '%s  %s\n' "$EXPECTED_SHA256" "$NAME" | sha256sum -c -)
+python packaging/verify_portable.py --dist "$GH_DIR" --tag "$TAG" --mirror "$CNB_DIR/$NAME"
 
 curl -fsS \
   -H "Authorization: Bearer $TOKEN" \
   -H "Accept: application/json" \
   "https://api.cnb.cool/$REPO/-/releases/tags/$TAG" \
-  | jq -e --arg name "$NAME" '([.assets[].name] == [$name])'
+  | jq -e --arg name "$NAME" --arg hash "$PORTABLE_SHA256" \
+    '([.assets[].name] == [$name]) and (.body | contains($hash))'
 ```
 
 同时打开发布页，确认标签、说明和便携包附件均正常：
@@ -227,7 +238,7 @@ https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/$TAG
 ```bash
 git checkout main
 unset TOKEN
-rm -rf "$CHECK_DIR"
+printf '请确认并清理本次使用的临时目录 %s\n' "$CHECK_DIR"
 ```
 
 若本次从其他分支发版，请改回对应分支。

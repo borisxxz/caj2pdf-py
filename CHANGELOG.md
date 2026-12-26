@@ -2,6 +2,19 @@
 
 All notable changes to `caj2pdf-py` are documented here.
 
+## [0.1.1] - 2026-12-26
+
+- Batch conversion now resolves blank font settings when a native text page needs
+  fonts, checking CAJ2PDF_FONT_DIRS before the local CAJViewer installation.
+  Existing explicit selections remain authoritative.
+- Missing fonts now produce actionable CLI and GUI guidance. Image-only documents
+  and PDFs do not require a font directory.
+- Portable builds exclude local installation metadata and validate the packaged
+  runtime, launchers, file list and SHA-256. The same ZIP is used on both sites.
+- Windows uninstall now preserves user-added files and pre-existing PATH entries.
+  Move personal files out of the install folder before removing or upgrading the
+  original 0.1.0 installer. Portable copies have no uninstaller.
+
 ## [0.1.0] - 2026-12-06
 
 Initial full pure-Python release ported from MIT-licensed `caj2pdf-rust` (v0.8.1).
