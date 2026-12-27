@@ -17,7 +17,6 @@ standard output, so redirected output does not depend on the console code page.
 
 from __future__ import annotations
 
-import importlib.metadata
 import io
 import os
 import signal
@@ -31,6 +30,7 @@ from pathlib import Path
 from typing import BinaryIO, cast
 
 from .batch.models import resolve_font_dir
+from .batch.store import QueueInUseError
 from .core.convert import (
     FONTS_REQUIRE_HNC8,
     ConvertOptions,
@@ -64,7 +64,9 @@ from .fonts import (
     is_preset_font_source,
     open_cli_fonts,
     open_fonts_from_dir,
+    unreadable_font,
 )
+from .version import app_version
 
 __all__ = [
     "EXIT_CANCELLED",
@@ -606,13 +608,6 @@ def _refuse_attached_value(name: str, assigned: str, value: str) -> None:
         raise UsageError(f"unexpected value '{value}' for '{name}' found; no more were expected")
 
 
-def _version() -> str:
-    try:
-        return importlib.metadata.version("caj2pdf-py")
-    except importlib.metadata.PackageNotFoundError:
-        return "0.1.3"
-
-
 def _io_error_text(error: OSError) -> str:
     """An I/O error as the reference displays it: `<strerror> (os error N)`."""
     if error.errno is not None:
@@ -827,7 +822,7 @@ def run(
 ) -> int:
     """Run a parsed command and return its exit status (main.rs:88-209)."""
     if isinstance(command, (Help, Version)):
-        text = command.text if isinstance(command, Help) else f"caj2pdf-py {_version()}\n"
+        text = command.text if isinstance(command, Help) else f"caj2pdf-py {app_version()}\n"
         try:
             _write_all(stdout, text.encode("utf-8"))
             _flush(stdout)
@@ -1042,6 +1037,13 @@ def _run_convert(
     except Caj2pdfError as error:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
+        role = unreadable_font(opened_fonts, error, limits, cancellation)
+        if role:
+            return _diagnose(
+                stderr,
+                f"cannot read external {role} font; check --fonts DIR or the font file",
+                EXIT_FAILURE,
+            )
         empty = False
         try:
             handle.seek(0, os.SEEK_END)
@@ -1219,6 +1221,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 stderr,
                 _ProcessCancellation(),
             )
+        except QueueInUseError as error:
+            if isinstance(command, GuiCommand) and sys.platform == "win32":
+                # The windowed launcher has no console for the diagnostic.
+                import ctypes
+
+                ctypes.windll.user32.MessageBoxW(0, str(error), "知网文档转换", 0x30)
+            return _diagnose(stderr, str(error), EXIT_FAILURE)
         except KeyboardInterrupt:
             return EXIT_CANCELLED
     cancellation = _ProcessCancellation()

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Collection, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -184,12 +185,17 @@ class WebFileIntake:
 
         job_id = uuid.uuid4().hex
         job_dir = self.engine.uploads_dir / job_id
-        job_dir.mkdir(parents=True, exist_ok=True)
         dest_path = job_dir / safe_name
 
+        made_dir = False
+        created = False
+        queued = False
         written = 0
         try:
-            with open(dest_path, "wb") as handle:
+            job_dir.mkdir(parents=True, exist_ok=False)
+            made_dir = True
+            with open(dest_path, "xb") as handle:
+                created = True
                 async for chunk in upload.iterate(chunk_size=UPLOAD_CHUNK_BYTES):
                     written += len(chunk)
                     if written > max_bytes:
@@ -197,25 +203,25 @@ class WebFileIntake:
                             f"{raw_name} 超过上传大小上限（{settings.max_upload_mb} MB）"
                         )
                     handle.write(chunk)
+            added = self.engine.enqueue_files(
+                [dest_path],
+                is_uploaded=True,
+                display_names=[raw_name],
+                job_ids=[job_id],
+            )
+            queued = True
+            return IntakeResult(added=added, rejected=[])
         except ValueError as exc:
-            _remove_dir_quietly(job_dir)
             return IntakeResult(added=[], rejected=[str(exc)])
         except OSError as exc:
-            _remove_dir_quietly(job_dir)
             return IntakeResult(
                 added=[], rejected=[f"保存上传文件失败（{raw_name}）：{exc.strerror or exc}"]
             )
-
-        added = self.engine.enqueue_files(
-            [dest_path],
-            is_uploaded=True,
-            display_names=[raw_name],
-            job_ids=[job_id],
-        )
-        return IntakeResult(added=added, rejected=[])
-
-
-def _remove_dir_quietly(directory: Path) -> None:
-    import shutil
-
-    shutil.rmtree(directory, ignore_errors=True)
+        finally:
+            # A cancelled upload owns only its own partial file. A directory
+            # collision, or another file added meanwhile, must remain untouched.
+            if created and not queued:
+                self.engine.store.discard_partial_upload(job_id, dest_path)
+            elif made_dir and not created:
+                with suppress(OSError):
+                    job_dir.rmdir()

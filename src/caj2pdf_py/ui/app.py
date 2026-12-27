@@ -24,8 +24,13 @@ from ..batch.models import (
     resolve_font_dir,
 )
 from ..batch.naming import render_output_filename
+from ..fonts import font_source_issue
+from ..version import app_version
 from .delivery import DesktopResultDelivery, WebResultDelivery
 from .intake import DesktopFileIntake, IntakeResult, WebFileIntake
+
+_VERSION = app_version()
+_APP_TITLE = f"知网文档转换 v{_VERSION}" if _VERSION != "unknown" else "知网文档转换（未知版本）"
 
 _CUSTOM_CSS = """
 <style>
@@ -36,6 +41,13 @@ _CUSTOM_CSS = """
   body {
     font-family: var(--caj-font);
     font-variant-numeric: tabular-nums;
+  }
+  .nicegui-content {
+    padding: 0;
+  }
+  .caj-task-list .q-scrollarea__content {
+    width: 100%;
+    padding: 0;
   }
   .caj-tabular {
     font-variant-numeric: tabular-nums;
@@ -113,6 +125,13 @@ class _ClientViewState:
     filter_bucket: str = "all"
     search_query: str = ""
     dirty: bool = False
+
+    def visible_jobs(self, jobs: list[Job]) -> list[Job]:
+        """Keep detail actions attached to a row that is still visible."""
+        visible = [j for j in jobs if _matches_filter(j, self.filter_bucket, self.search_query)]
+        if not any(j.id == self.selected_job_id for j in visible):
+            self.selected_job_id = visible[0].id if visible else None
+        return visible
 
     def mark_dirty(self) -> None:
         self.dirty = True
@@ -223,7 +242,7 @@ def register_ui(
                 "w-full max-w-sm p-6 rounded-xl shadow-sm border "
                 "border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
             ):
-                ui.label("知网文档转换").classes(
+                ui.label(_APP_TITLE).classes(
                     "text-xl font-semibold text-slate-900 dark:text-white"
                 )
                 ui.label("当前服务已启用局域网访问口令，请输入口令继续。").classes(
@@ -263,9 +282,6 @@ def register_ui(
             return
 
         state = _ClientViewState()
-        initial_jobs = engine.list_jobs()
-        if initial_jobs:
-            state.selected_job_id = initial_jobs[0].id
 
         # Hidden browser uploaders when running in web mode
         file_uploader: ui.upload | None = None
@@ -436,7 +452,7 @@ def register_ui(
 
                     with ui.row().classes("w-full items-end gap-2"):
                         font_input = ui.input(
-                            "文字页字体目录（留空则自动探测 CAJ2PDF_FONT_DIRS 与 CAJViewer 字体）",
+                            "文字页字体目录或字体包",
                             value=current.font_dir,
                         ).classes("flex-1")
 
@@ -453,7 +469,23 @@ def register_ui(
                                     type="info",
                                 )
 
+                        def check_font_path() -> None:
+                            value = str(font_input.value or "").strip() or resolve_font_dir()
+                            if not value:
+                                ui.notify("未检测到文字页字体，请指定字体目录。", type="warning")
+                                return
+                            issue = font_source_issue(Path(value))
+                            if issue:
+                                ui.notify(issue, type="warning")
+                            else:
+                                ui.notify("已找到所需文件，转换时将校验字体内容。", type="info")
+
                         ui.button("自动检测", on_click=auto_fill_fonts).props("outline dense")
+                        ui.button("检查路径", on_click=check_font_path).props("outline dense")
+
+                    ui.label(
+                        "仅原生文字页需要字体。留空时依次检测 CAJ2PDF_FONT_DIRS 和 CAJViewer。"
+                    ).classes("text-xs text-slate-500 dark:text-slate-400")
 
                     theme_select = ui.select(
                         options={
@@ -545,8 +577,9 @@ def register_ui(
             refresh_all()
 
         def handle_retry_failed() -> None:
-            engine.retry_failed()
-            ui.notify("已重新加入队列", type="positive")
+            count = engine.retry_failed()
+            if count:
+                ui.notify(f"已重新加入队列：{count} 个任务", type="positive")
             refresh_all()
 
         def handle_clear_finished() -> None:
@@ -682,7 +715,7 @@ def register_ui(
                         on_click=handle_retry_failed,
                     ).props("outline dense").classes("w-full")
 
-                if stats.finished > 0:
+                if stats.finished > stats.failed:
                     ui.button(
                         "清理已结束记录",
                         icon="cleaning_services",
@@ -701,7 +734,7 @@ def register_ui(
                     ui.label(f"并发数量：{cfg.concurrency}").classes(
                         "text-xs text-slate-600 dark:text-slate-400"
                     )
-                    font_state = "已配置" if cfg.font_dir else "按需自动检测"
+                    font_state = "已指定路径" if cfg.font_dir else "按需自动检测"
                     ui.label(f"字体目录：{font_state}").classes(
                         "text-xs text-slate-600 dark:text-slate-400"
                     )
@@ -713,13 +746,7 @@ def register_ui(
         @ui.refreshable
         def render_task_table() -> None:
             all_jobs = engine.list_jobs()
-            filtered = [
-                j for j in all_jobs if _matches_filter(j, state.filter_bucket, state.search_query)
-            ]
-            if state.selected_job_id and not any(j.id == state.selected_job_id for j in all_jobs):
-                state.selected_job_id = all_jobs[0].id if all_jobs else None
-            elif state.selected_job_id is None and filtered:
-                state.selected_job_id = filtered[0].id
+            filtered = state.visible_jobs(all_jobs)
 
             if not all_jobs:
                 with ui.column().classes(
@@ -770,7 +797,7 @@ def register_ui(
                 render_task_table.refresh()
                 render_detail_panel.refresh()
 
-            with ui.scroll_area().classes("w-full flex-1"):
+            with ui.scroll_area().classes("w-full flex-1 caj-task-list"):
                 with ui.column().classes(
                     "w-full gap-0 divide-y divide-slate-100 dark:divide-slate-800/80"
                 ):
@@ -1027,7 +1054,7 @@ def register_ui(
                     ui.icon("picture_as_pdf", size="26px").classes(
                         "text-blue-600 dark:text-blue-400"
                     )
-                    ui.label("知网文档转换").classes(
+                    ui.label(_APP_TITLE).classes(
                         "text-lg font-semibold tracking-tight text-slate-900 dark:text-white"
                     )
                 render_header_controls()
@@ -1058,6 +1085,7 @@ def register_ui(
                         def on_search_change() -> None:
                             state.search_query = str(search_box.value or "").strip()
                             render_task_table.refresh()
+                            render_detail_panel.refresh()
 
                         search_box.on_value_change(lambda _: on_search_change())
                     render_task_table()
@@ -1120,7 +1148,7 @@ def run_desktop_app(
     register_ui(engine, browser_mode=False, owns_engine=True)
     try:
         ui.run(
-            title="知网文档转换",
+            title=_APP_TITLE,
             native=True,
             window_size=(1240, 800),
             reload=False,
@@ -1151,7 +1179,7 @@ def run_web_app(
         ui.run(
             host=host,
             port=port,
-            title="知网文档转换",
+            title=_APP_TITLE,
             native=False,
             show=open_browser,
             reload=False,

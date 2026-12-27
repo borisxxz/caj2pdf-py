@@ -29,13 +29,13 @@ TAG="v$VERSION"
 REPO='boris007/caj2pdf-py'
 
 uv lock --check
-git add pyproject.toml uv.lock CHANGELOG.md README.md docs/USER_GUIDE.md docs/RELEASE.md packaging/caj2pdf.iss src/caj2pdf_py/cli.py
+git add pyproject.toml uv.lock CHANGELOG.md README.md docs/USER_GUIDE.md docs/RELEASE.md packaging/caj2pdf.iss
 git commit -m "chore(release): prepare $TAG"
 git tag -a "$TAG" -m "Release $TAG"
 git checkout "$TAG"
 ```
 
-提前同步 uv.lock 中本项目的版本、安装包默认版本以及 CLI 无元数据时的后备版本。先创建本地标签并检出，可确保最终发布产物确实来自该标签对应的提交。若后续校验失败，删除本地标签修正后再重建：
+提前同步 uv.lock 中本项目的版本和安装包默认版本。源码运行时从项目的 `pyproject.toml` 读取版本，安装和冻结版本使用分发元数据。构建脚本会检查元数据与两个启动器的版本。先创建本地标签并检出，可确保最终发布产物确实来自该标签对应的提交。若后续校验失败，删除本地标签修正后再重建：
 
 ```bash
 git tag -d "$TAG"

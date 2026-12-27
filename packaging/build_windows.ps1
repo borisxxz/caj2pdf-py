@@ -56,11 +56,11 @@ Write-Host '[1/4] Running PyInstaller...'
 uv run --locked --group packaging pyinstaller --noconfirm --clean (Join-Path $ScriptDir 'caj2pdf.spec')
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed (exit $LASTEXITCODE)" }
 
-if (-not (Test-Path (Join-Path $BundleDir 'caj2pdf-py.exe'))) {
-    throw "Missing expected CLI launcher in $BundleDir"
-}
-if (-not (Test-Path (Join-Path $BundleDir 'caj2pdf-gui.exe'))) {
-    throw "Missing expected GUI launcher in $BundleDir"
+foreach ($Launcher in @('caj2pdf-py.exe', 'caj2pdf-gui.exe')) {
+    $Info = (Get-Item -LiteralPath (Join-Path $BundleDir $Launcher)).VersionInfo
+    if ($Info.FileVersion -ne $Version -or $Info.ProductVersion -ne $Version) {
+        throw "Expected file and product version $Version on $Launcher"
+    }
 }
 
 Write-Host '[2/4] Verifying zero bundled document fonts or samples...'

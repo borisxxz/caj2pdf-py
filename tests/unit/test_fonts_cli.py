@@ -39,11 +39,69 @@ from caj2pdf_py.core.pdf import FontEmbedding
 from caj2pdf_py.core.pdf.document_text import _format_f32_decimal, _format_utf16be_hex
 from caj2pdf_py.fonts import (
     FontLoadError,
+    font_source_issue,
     open_fonts_from_dir,
     parse_bmp_char,
     parse_font_identity,
     parse_font_path_and_face,
 )
+
+
+def test_font_path_feedback_distinguishes_missing_roles_and_invalid_packs(tmp_path: Path) -> None:
+    empty = tmp_path / "not-yet-created"
+    assert "不存在" in font_source_issue(empty)
+    empty.mkdir()
+    assert "cjk.* 和 latin.*" in font_source_issue(empty)
+    (empty / "cjk.ttf").write_bytes(bytes(drawing_font()))
+    assert "缺少 latin.*" in font_source_issue(empty)
+    (empty / "latin.ttf").write_bytes(bytes(drawing_font()))
+    assert font_source_issue(empty) is None
+    assert "字体包" in font_source_issue(empty / "cjk.ttf")
+    (tmp_path / "HGSS_CNKI.TTF").write_bytes(b"partial")
+    assert "CAJViewer 字体目录缺少" in font_source_issue(tmp_path)
+
+
+@pytest.mark.parametrize("role", ["cjk", "latin"])
+def test_damaged_role_font_is_retryable_and_not_reported_as_document_damage(
+    tmp_path: Path, role: str
+) -> None:
+    from caj2pdf_py.batch import BatchEngine, BatchSettings, ConflictPolicy, JobStatus
+
+    records = struct.pack("<HHHHHHHH", 0x8001, 500, 0x8002, 0x10A5, 300, 0xD6D0, 0x8004, 0)
+    original = _make_native_doc(b"C8", records)
+    source = tmp_path / "sample.c8"
+    source.write_bytes(original)
+    target = tmp_path / "sample.pdf"
+    target.write_bytes(b"keep existing result")
+    fonts = tmp_path / "fonts"
+    fonts.mkdir()
+    for name in ("cjk", "latin"):
+        (fonts / f"{name}.ttf").write_bytes(bytes(drawing_font()))
+    broken = fonts / f"{role}.ttf"
+    broken.write_bytes(b"invalid")
+    command = parse(["convert", str(source), "-o", str(target), "--fonts", str(fonts), "--force"])
+    errors = io.BytesIO()
+    assert run(command, None, io.BytesIO(), errors, NEVER_CANCEL) == EXIT_FAILURE
+    assert f"external {role} font" in errors.getvalue().decode()
+    with BatchEngine(tmp_path / "data") as engine:
+        engine.update_settings(
+            BatchSettings(font_dir=str(fonts), conflict_policy=ConflictPolicy.OVERWRITE)
+        )
+        item = engine.enqueue_files([source])[0]
+        engine.start()
+        assert engine.wait_idle(15)
+        failed = engine.get_job(item.id)
+        assert failed.status == JobStatus.FAILED
+        assert f"无法读取 {role} 字体" in failed.error_message
+        assert "重试" in failed.error_message and str(fonts) not in failed.error_message
+        assert target.read_bytes() == b"keep existing result"
+        broken.write_bytes(bytes(drawing_font()))
+        assert engine.retry_job(item.id)
+        assert engine.wait_idle(15)
+        assert engine.get_job(item.id).status == JobStatus.COMPLETED
+        assert "中" in pypdf.PdfReader(target).pages[0].extract_text()
+        assert source.read_bytes() == original
+        assert not list(tmp_path.glob("*.tmp"))
 
 
 def _make_native_doc(variant: bytes, recs: bytes, *, compact: bool = False) -> bytes:
@@ -266,7 +324,7 @@ def test_batch_default_converter_wires_font_dir(
     assert models.BatchSettings().font_dir == ""
     default_converter(job, tmp_out, Limits(), NEVER_CANCEL, lambda _p: None, font_dir="   ")
     assert "中" in pypdf.PdfReader(str(tmp_out)).pages[0].extract_text()
-    with pytest.raises(MalformedError, match="does not exist"):
+    with pytest.raises(MalformedError, match="字体目录或字体包不存在.*清空旧路径.*重试"):
         default_converter(
             job, tmp_out, Limits(), NEVER_CANCEL, lambda _p: None, font_dir=str(tmp_path / "bad")
         )

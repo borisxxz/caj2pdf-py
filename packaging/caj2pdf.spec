@@ -11,7 +11,12 @@ Zero document fonts (`.ttf`/`.otf`/`.ttc`) and zero document samples are bundled
 
 from __future__ import annotations
 
+import sys
+import tomllib
+from importlib import metadata
 from pathlib import Path
+
+from packaging.version import Version
 
 from PyInstaller.utils.hooks import (
     collect_data_files,
@@ -25,6 +30,33 @@ REPO_ROOT = SPEC_DIR.parent
 SRC_DIR = REPO_ROOT / "src"
 ICON_PATH = SPEC_DIR / "caj2pdf.ico"
 ICON_ARG = str(ICON_PATH) if ICON_PATH.is_file() else None
+VERSION = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text("utf-8"))["project"]["version"]
+if metadata.version("caj2pdf-py") != VERSION:
+    raise SystemExit("Installed metadata does not match pyproject.toml. Sync the build environment.")
+
+
+def launcher_version(filename: str, description: str):
+    """Use one release version for Explorer, both executables and runtime metadata."""
+    if sys.platform != "win32":
+        return None
+    from PyInstaller.utils.win32 import versioninfo as vi
+
+    numeric = (Version(VERSION).release + (0, 0, 0, 0))[:4]
+    fields = [
+        vi.StringStruct("FileDescription", description),
+        vi.StringStruct("FileVersion", VERSION),
+        vi.StringStruct("OriginalFilename", filename),
+        vi.StringStruct("ProductName", "caj2pdf-py"),
+        vi.StringStruct("ProductVersion", VERSION),
+    ]
+    return vi.VSVersionInfo(
+        ffi=vi.FixedFileInfo(filevers=numeric, prodvers=numeric),
+        kids=[
+            vi.StringFileInfo([vi.StringTable("080404B0", fields)]),
+            vi.VarFileInfo([vi.VarStruct("Translation", [2052, 1200])]),
+        ],
+    )
+
 
 datas: list[tuple[str, str]] = []
 binaries: list[tuple[str, str]] = []
@@ -134,6 +166,7 @@ cli_exe = EXE(
     [],
     exclude_binaries=True,
     name="caj2pdf-py",
+    version=launcher_version("caj2pdf-py.exe", "知网文档转换命令行"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -149,6 +182,7 @@ gui_exe = EXE(
     [],
     exclude_binaries=True,
     name="caj2pdf-gui",
+    version=launcher_version("caj2pdf-gui.exe", "知网文档转换桌面版"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

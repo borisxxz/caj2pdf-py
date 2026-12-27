@@ -2,6 +2,21 @@
 
 All notable changes to `caj2pdf-py` are documented here.
 
+## [Unreleased]
+
+- Retrying a task now checks its source again and leaves unrelated waiting
+  jobs alone. This prevents a retry under Overwrite from replacing another
+  waiting task's output. Queue dispatch reads only the next eligible jobs.
+- Removing or expiring a web task preserves sibling files and local inputs
+  still registered in the same queue. Back up existing documents before
+  clearing old queues. This update cannot restore previously deleted files.
+- A second scheduler cannot recover a live queue. A cancellation accepted
+  before publication keeps the previous output, even after a database wait.
+  Desktop outputs that collide with a managed web result get a numbered name.
+- The desktop window, browser workspace, CLI and Windows launcher properties
+  show the application version. Settings can check a font path before retrying.
+  The queue keeps status columns visible when errors are long.
+
 ## [0.1.3] - 2026-12-27
 
 - In 0.1.2, batch Overwrite could replace another queued input PDF when an

@@ -11,7 +11,14 @@ from pathlib import Path
 
 from ..core.convert import ConversionReport, ConvertOptions, convert, native_font_mode
 from ..core.detect import InputFormat, Progress
-from ..core.error import Caj2pdfError, ErrorKind, OperationCancelledError, invalid, unsupported
+from ..core.error import (
+    Caj2pdfError,
+    ErrorKind,
+    MalformedError,
+    OperationCancelledError,
+    invalid,
+    unsupported,
+)
 from ..core.inspect import (
     ApplicationInfoStatus,
     DocumentInfo,
@@ -23,7 +30,13 @@ from ..core.inspect import (
 from ..core.iosrc import Cancellation, EventCancellation, FileSource
 from ..core.limits import Limits
 from ..core.pdf import FontEmbedding
-from ..fonts import FontLoadError, OpenedFonts, open_fonts_from_dir
+from ..fonts import (
+    FontLoadError,
+    OpenedFonts,
+    font_source_issue,
+    open_fonts_from_dir,
+    unreadable_font,
+)
 from .models import (
     BatchSettings,
     ConflictPolicy,
@@ -34,7 +47,7 @@ from .models import (
     default_data_dir,
     resolve_font_dir,
 )
-from .naming import commit_temp_file, next_available_path, plan_output, remove_temp_file
+from .naming import commit_temp_file, next_available_path, plan_output
 from .store import BatchStore
 
 ProgressCallback = Callable[[float], None]
@@ -109,8 +122,14 @@ def default_converter(
                             cancellation,
                             embedding=FontEmbedding.SUBSET,
                         )
-                    except FontLoadError as exc:
-                        raise invalid(f"外部字体加载失败：{exc.message}") from exc
+                    except (FontLoadError, MalformedError) as exc:
+                        issue = font_source_issue(Path(cleaned)) or "请检查字体文件是否完整。"
+                        action = (
+                            "请在「设置」更正字体路径，或清空旧路径后保存并重试。"
+                            if font_dir.strip()
+                            else "请检查 CAJ2PDF_FONT_DIRS 或在「设置」指定字体目录后重试。"
+                        )
+                        raise invalid(f"外部字体加载失败：{issue}{action}") from exc
             return convert(
                 source,
                 sink,
@@ -122,6 +141,14 @@ def default_converter(
                     fonts=None if opened_fonts is None else opened_fonts.fonts,
                 ),
             )
+    except Caj2pdfError as exc:
+        role = unreadable_font(opened_fonts, exc, limits, cancellation)
+        if role:
+            raise invalid(
+                f"外部字体加载失败：无法读取 {role} 字体。"
+                "请检查字体文件是否完整，或在「设置」更换字体目录后重试。"
+            ) from exc
+        raise
     finally:
         if opened_fonts is not None:
             opened_fonts.close()
@@ -210,7 +237,7 @@ class BatchEngine:
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
         self.outputs_dir.mkdir(parents=True, exist_ok=True)
 
-        self.store = BatchStore(self.data_dir / "queue.db")
+        self.store = BatchStore(self.data_dir / "queue.db", require_owner=True)
         self.limits = Limits() if limits is None else limits
         self._converter: ConverterFn = default_converter if converter is None else converter
         self._has_custom_converter = has_custom_converter or (converter is not None)
@@ -220,6 +247,11 @@ class BatchEngine:
         self._closed = False
         self._paused = False
         self._conversion_running = False
+        # Retrying a selection must not start an unrelated queue under Overwrite.
+        self._retries: dict[str, None] = {}
+        # Cancellation cannot wait for the scheduler's condition while the
+        # scheduler itself is blocked on a database writer.
+        self._event_lock = threading.Lock()
         self._active_events: dict[str, threading.Event] = {}
         self._active_futures: dict[str, Future[None]] = {}
         self._listeners: list[StateListener] = []
@@ -236,16 +268,22 @@ class BatchEngine:
 
     def close(self) -> None:
         """Cancel in-flight work, stop background threads and close SQLite."""
+        self._signal_all()
         with self._cv:
             if self._closed:
                 return
             self._closed = True
-            for event in self._active_events.values():
-                event.set()
+            self._signal_all()
             self._cv.notify_all()
         self._coordinator.join(timeout=5.0)
         self._executor.shutdown(wait=True, cancel_futures=True)
-        self.store.close()
+        try:
+            # An inspection can finish after the coordinator has exited.
+            # Persist its cancellation before the next startup can dispatch it.
+            with self._cv:
+                self._reap_finished_unlocked()
+        finally:
+            self.store.close()
 
     def __enter__(self) -> BatchEngine:
         return self
@@ -297,7 +335,7 @@ class BatchEngine:
     @property
     def is_running(self) -> bool:
         with self._cv:
-            return self._conversion_running and not self._paused
+            return (self._conversion_running or bool(self._retries)) and not self._paused
 
     def list_jobs(self) -> list[Job]:
         return self.store.list_jobs()
@@ -368,8 +406,9 @@ class BatchEngine:
 
     def start(self) -> None:
         """Start or resume batch inspection and conversion."""
-        self._promote_newly_supported_jobs()
         with self._cv:
+            self._promote_newly_supported_jobs()
+            self._retries.clear()
             self._paused = False
             self._conversion_running = True
             self._cv.notify_all()
@@ -382,75 +421,88 @@ class BatchEngine:
             self._cv.notify_all()
         self._notify_listeners()
 
-    def cancel_job(self, job_id: str) -> bool:
-        """Cancel a waiting or active task and guarantee temporary file cleanup."""
-        with self._cv:
+    def _signal_one(self, job_id: str) -> bool:
+        with self._event_lock:
             event = self._active_events.get(job_id)
-            if event is not None:
-                event.set()
-                self._cv.notify_all()
-                return True
-
-        job = self.store.get_job(job_id)
-        if job is None:
-            return False
-        if job.status.is_waiting:
-            if job.temp_path:
-                remove_temp_file(job.temp_path)
-                job.temp_path = None
-            job.status = JobStatus.CANCELLED
-            job.progress = 0.0
-            self.store.update_job(job, log_entry=("WARN", "任务在等待阶段被用户取消"))
-            self._notify_listeners()
+            if event is None:
+                return False
+            event.set()
             return True
-        return False
+
+    def _signal_all(self) -> set[str]:
+        with self._event_lock:
+            for event in self._active_events.values():
+                event.set()
+            return set(self._active_events)
+
+    def cancel_job(self, job_id: str) -> bool:
+        """Cancel a waiting or active task until its output has been published."""
+        if self._signal_one(job_id):
+            return True
+        with self._cv:
+            if job_id in self._active_futures:
+                return self._signal_one(job_id)
+            job = self.store.get_job(job_id)
+            if job is None or not job.status.is_waiting:
+                return False
+            self._cancel_waiting(job)
+        self._notify_listeners()
+        return True
+
+    def _cancel_waiting(self, job: Job) -> None:
+        self._retries.pop(job.id, None)
+        if job.temp_path:
+            self.store.discard_staging(job.temp_path)
+            job.temp_path = None
+        job.status = JobStatus.CANCELLED
+        job.progress = 0.0
+        self.store.update_job(job, log_entry=("WARN", "任务在等待阶段被用户取消"))
 
     def cancel_all(self) -> int:
         """Cancel every waiting and active task."""
-        cancelled_count = 0
+        signalled = self._signal_all()
         with self._cv:
-            for event in self._active_events.values():
-                event.set()
-                cancelled_count += 1
-        for job in self.store.list_jobs():
-            if job.status.is_waiting:
-                if self.cancel_job(job.id):
-                    cancelled_count += 1
-        with self._cv:
+            signalled.update(self._signal_all())
+            for job in self.store.list_jobs():
+                if job.status.is_waiting and job.id not in self._active_futures:
+                    self._cancel_waiting(job)
+                    signalled.add(job.id)
+            self._retries.clear()
             self._conversion_running = False
             self._paused = False
             self._cv.notify_all()
         self._notify_listeners()
-        return cancelled_count
+        return len(signalled)
 
     def retry_job(self, job_id: str) -> bool:
         """Re-queue a failed, cancelled, skipped or unsupported task."""
-        job = self.store.get_job(job_id)
-        if job is None or job.status.is_active:
-            return False
-        if job.status not in (
-            JobStatus.FAILED,
-            JobStatus.CANCELLED,
-            JobStatus.SKIPPED,
-            JobStatus.UNSUPPORTED,
-        ):
-            return False
-        if job.temp_path:
-            remove_temp_file(job.temp_path)
-            job.temp_path = None
-        job.error_message = None
-        job.progress = 0.0
-        if job.format is None:
-            job.status = JobStatus.PENDING
-        elif self._is_format_convertible(job.format):
-            job.status = JobStatus.QUEUED
-        else:
-            job.status = JobStatus.PENDING
-        self.store.update_job(job, log_entry=("INFO", "用户请求重试任务"))
         with self._cv:
-            self._paused = False
-            if job.status is JobStatus.QUEUED:
-                self._conversion_running = True
+            job = self.store.get_job(job_id)
+            if job is None or job.status not in (
+                JobStatus.FAILED,
+                JobStatus.CANCELLED,
+                JobStatus.SKIPPED,
+                JobStatus.UNSUPPORTED,
+            ):
+                return False
+            if job.temp_path:
+                self.store.discard_staging(job.temp_path)
+            # A repaired source may have different pages or a different format.
+            # Reinspect it, retaining identity, retention and the attempt history.
+            pending = Job(
+                id=job.id, created_at=job.created_at, updated_at=job.updated_at,
+                source_name=job.source_name, source_path=job.source_path,
+                source_size=job.source_size, is_uploaded=job.is_uploaded,
+                attempts=job.attempts, expires_at=job.expires_at,
+            )
+            if job_id in self._active_futures:
+                # The previous worker may still be notifying listeners. A new
+                # cancellation now belongs to the retry, not the old attempt.
+                with self._event_lock:
+                    self._active_events[job_id] = threading.Event()
+            self.store.update_job(pending, log_entry=("INFO", "用户请求重新检查并转换任务"))
+            if not self._conversion_running:
+                self._retries[job.id] = None
             self._cv.notify_all()
         self._notify_listeners()
         return True
@@ -467,15 +519,17 @@ class BatchEngine:
     def remove_job(self, job_id: str) -> bool:
         """Remove a non-active task from the queue (cancels first if waiting)."""
         with self._cv:
-            if job_id in self._active_events:
+            if job_id in self._active_futures:
                 return False
-        removed = self.store.delete_job(job_id, remove_uploaded_files=True)
+            self._retries.pop(job_id, None)
+            removed = self.store.delete_job(job_id, remove_uploaded_files=True)
         if removed:
             self._notify_listeners()
         return removed
 
     def clear_finished(self) -> int:
-        count = self.store.clear_finished(remove_uploaded_files=True)
+        with self._cv:
+            count = self.store.clear_finished(remove_uploaded_files=True)
         if count:
             self._notify_listeners()
         return count
@@ -519,41 +573,39 @@ class BatchEngine:
                 )
 
     def _has_dispatchable_work_unlocked(self) -> bool:
-        if self._paused:
-            return False
-        jobs = self.store.list_jobs()
-        for job in jobs:
-            if job.id in self._active_futures:
-                continue
-            if job.status is JobStatus.PENDING and (
-                self._auto_inspect or self._conversion_running
-            ):
-                return True
-            if job.status is JobStatus.QUEUED and self._conversion_running:
-                return True
-        return False
+        return not self._paused and bool(self._select_next_jobs(1))
+
+    def _reap_finished_unlocked(self) -> bool:
+        done_ids = [jid for jid, future in self._active_futures.items() if future.done()]
+        for jid in done_ids:
+            self._active_futures.pop(jid)
+            with self._event_lock:
+                event = self._active_events.pop(jid, None)
+            cancelled = event is not None and event.is_set()
+            if cancelled or jid in self._retries:
+                job = self.store.get_job(jid)
+                if job is None or job.status.is_terminal:
+                    self._retries.pop(jid, None)
+                elif cancelled:
+                    # Cancellation can arrive during the transition to
+                    # conversion or after a retry was requested.
+                    self._cancel_waiting(job)
+        return bool(done_ids)
 
     def _coordinator_loop(self) -> None:
         while True:
             with self._cv:
                 if self._closed:
                     return
-                # Reap finished futures
-                done_ids = [
-                    jid for jid, fut in self._active_futures.items() if fut.done()
-                ]
-                for jid in done_ids:
-                    self._active_futures.pop(jid, None)
-                    self._active_events.pop(jid, None)
-
+                dispatched = self._reap_finished_unlocked()
                 settings = self.store.load_settings()
                 capacity = max(1, settings.concurrency) - len(self._active_futures)
-                dispatched = False
                 if not self._paused and capacity > 0:
                     candidates = self._select_next_jobs(capacity)
                     for job, mode in candidates:
                         event = threading.Event()
-                        self._active_events[job.id] = event
+                        with self._event_lock:
+                            self._active_events[job.id] = event
                         if mode == "inspect":
                             job.status = JobStatus.INSPECTING
                             job.progress = 0.0
@@ -586,17 +638,26 @@ class BatchEngine:
 
     def _select_next_jobs(self, limit: int) -> list[tuple[Job, str]]:
         chosen: list[tuple[Job, str]] = []
-        for job in self.store.list_jobs():
-            if len(chosen) >= limit:
-                break
-            if job.id in self._active_futures:
+        for jid in self._retries:
+            if jid in self._active_futures:
                 continue
-            if job.status is JobStatus.PENDING and (
-                self._auto_inspect or self._conversion_running
-            ):
-                chosen.append((job, "inspect"))
-            elif job.status is JobStatus.QUEUED and self._conversion_running:
-                chosen.append((job, "convert"))
+            job = self.store.get_job(jid)
+            if job is not None and job.status.is_waiting:
+                chosen.append((job, "inspect" if job.status is JobStatus.PENDING else "convert"))
+                if len(chosen) >= limit:
+                    return chosen
+        if self._auto_inspect or self._conversion_running:
+            # Include enough rows to skip jobs just finishing inspection.
+            candidates = self.store.dispatch_candidates(
+                limit + len(self._active_futures), include_queued=self._conversion_running
+            )
+            for job in candidates:
+                if job.id in self._active_futures or job.id in self._retries:
+                    continue
+                mode = "inspect" if job.status is JobStatus.PENDING else "convert"
+                chosen.append((job, mode))
+                if len(chosen) >= limit:
+                    break
         return chosen
 
     def _wake(self) -> None:
@@ -714,6 +775,16 @@ class BatchEngine:
 
         conv_report: ConversionReport | None = None
         temp_path: Path | None = None
+
+        def publish(staged: Path, destination: Path, *, overwrite: bool) -> None:
+            # Recheck after any SQLite/file-system wait. Cancellation and the
+            # final rename share this lock so both cannot report success.
+            with self._event_lock:
+                if cancel_event.is_set():
+                    raise OperationCancelledError()
+                commit_temp_file(staged, destination, allow_overwrite=overwrite)
+                self._active_events.pop(job_id, None)
+
         try:
             if cancel_event.is_set():
                 raise OperationCancelledError()
@@ -757,9 +828,9 @@ class BatchEngine:
                             replace = output_path.resolve() not in inputs
                             if not replace:
                                 output_path = next_available_path(output_path, avoid=inputs)
-                            commit_temp_file(temp_path, output_path, allow_overwrite=replace)
+                            publish(temp_path, output_path, overwrite=replace)
                     else:
-                        commit_temp_file(temp_path, output_path, allow_overwrite=False)
+                        publish(temp_path, output_path, overwrite=False)
                     break
                 except FileExistsError:
                     # Another worker can publish after planning. Reuse this completed PDF.
@@ -773,13 +844,11 @@ class BatchEngine:
                         raise
                     output_path = new_path
         except OperationCancelledError:
-            remove_temp_file(temp_path)
             job.temp_path = None
             job.status = JobStatus.CANCELLED
             job.progress = 0.0
             self.store.update_job(job, log_entry=("WARN", "转换已取消，临时文件已清理"))
         except Caj2pdfError as exc:
-            remove_temp_file(temp_path)
             job.temp_path = None
             job.progress = 0.0
             fmt = _parse_format(job.format)
@@ -804,10 +873,14 @@ class BatchEngine:
                 )
             else:
                 job.status = JobStatus.FAILED
-                job.error_message = str(exc)
-                self.store.update_job(job, log_entry=("ERROR", f"转换失败：{exc}"))
+                # A configuration error belongs to the external fonts, not the input file.
+                job.error_message = (
+                    exc.reason
+                    if exc.reason.startswith(("外部字体加载失败", "原生文字页需要"))
+                    else str(exc)
+                )
+                self.store.update_job(job, log_entry=("ERROR", f"转换失败：{job.error_message}"))
         except OSError as exc:
-            remove_temp_file(temp_path)
             job.temp_path = None
             job.progress = 0.0
             msg = exc.strerror or str(exc)
@@ -815,7 +888,6 @@ class BatchEngine:
             job.error_message = msg
             self.store.update_job(job, log_entry=("ERROR", f"文件写入失败：{msg}"))
         except Exception as exc:  # pragma: no cover - defensive safety net
-            remove_temp_file(temp_path)
             job.temp_path = None
             job.progress = 0.0
             job.status = JobStatus.FAILED
@@ -842,7 +914,7 @@ class BatchEngine:
             for msg in warn_messages:
                 self.store.add_log(job.id, "WARN", msg)
         finally:
-            if job.status is not JobStatus.COMPLETED:
-                remove_temp_file(temp_path)
+            if job.status is not JobStatus.COMPLETED and temp_path is not None:
+                self.store.discard_staging(str(temp_path))
             self._wake()
             self._notify_listeners()

@@ -31,7 +31,14 @@ from .core.bundled_fonts import (
     verify_font_pack,
 )
 from .core.convert import Fonts
-from .core.error import U32_MAX, invalid
+from .core.error import (
+    U32_MAX,
+    Caj2pdfError,
+    ErrorKind,
+    Hnc8Context,
+    Hnc8Stage,
+    invalid,
+)
 from .core.hnc8.native_glyphs import (
     MAX_NATIVE_FONT_GLYPHS,
     SIZE_OF_NATIVE_FONT_GLYPH_ALIAS,
@@ -46,7 +53,7 @@ from .core.hnc8.native_page import (
 )
 from .core.iosrc import NEVER_CANCEL, Cancellation, FileSource, RangedSource
 from .core.limits import Limits
-from .core.pdf import FontEmbedding
+from .core.pdf import FontEmbedding, OpenTypeFont
 
 FONT_ROLE_NAMES: tuple[str, ...] = (
     "cjk",
@@ -260,6 +267,70 @@ def _has_role_stem_pair(directory: Path) -> bool:
         if not any((directory / f"{role}.{ext}").is_file() for ext in _FONT_EXTENSIONS):
             return False
     return True
+
+
+def font_source_issue(path: Path) -> str | None:
+    """Explain missing font resources without loading fonts or disclosing host paths."""
+    try:
+        st = _stat_path(path)
+        if st is None:
+            return "字体目录或字体包不存在。"
+        if statmod.S_ISREG(st.st_mode):
+            if st.st_size != PACK_SIZE:
+                return (
+                    "请选择完整的 caj2pdf-fonts-v1.bin 字体包。"
+                    "使用单个字体文件时，请改选同时含 cjk.* 和 latin.* 的目录。"
+                )
+            return None
+        if not statmod.S_ISDIR(st.st_mode):
+            return "请指定字体目录或字体包。"
+        has_any, missing = _cajviewer_dir_state(path)
+        if has_any and not missing:
+            return None
+        roles = _scan_role_stem_dir(path)
+        needed = [f"{role}.*" for role in ("cjk", "latin") if role not in roles]
+        if not needed:
+            return None
+        if has_any:
+            return "CAJViewer 字体目录缺少 " + "、".join(missing) + "。"
+        return "自备字体目录缺少 " + " 和 ".join(needed) + "，支持 .ttf、.otf、.ttc。"
+    except (FontLoadError, OSError, ValueError):
+        return "无法读取所选字体，请检查路径、文件类型和读取权限。"
+
+
+def unreadable_font(
+    opened: OpenedFonts | None,
+    error: Caj2pdfError,
+    limits: Limits,
+    cancellation: Cancellation,
+) -> str | None:
+    """Distinguish a failed OpenType read from a damaged document on preflight.
+
+    The core assigns both to the document's preflight stage. Recheck only an
+    ambiguous failure, using the same handles, limits and cancellation.
+    """
+    if (
+        opened is None
+        or opened.fonts.roles is None
+        or not isinstance(error.context, Hnc8Context)
+        or error.context.stage is not Hnc8Stage.PREFLIGHT
+        or error.kind not in (
+            ErrorKind.MALFORMED, ErrorKind.TRUNCATED, ErrorKind.UNSUPPORTED_FORMAT
+        )
+    ):
+        return None
+    for index, source in enumerate(opened.fonts.sources):
+        try:
+            OpenTypeFont.read(source.source, source.face, limits, cancellation)
+        except Caj2pdfError as exc:
+            if exc.kind != error.kind:
+                return None
+            if index == opened.fonts.roles.cjk:
+                return "cjk"
+            if index == opened.fonts.roles.latin:
+                return "latin"
+            return f"#{index + 1}"
+    return None
 
 
 def is_preset_font_source(path: Path) -> bool:
