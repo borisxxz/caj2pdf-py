@@ -610,7 +610,7 @@ def _version() -> str:
     try:
         return importlib.metadata.version("caj2pdf-py")
     except importlib.metadata.PackageNotFoundError:
-        return "0.1.2"
+        return "0.1.3"
 
 
 def _io_error_text(error: OSError) -> str:

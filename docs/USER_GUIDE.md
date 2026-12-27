@@ -26,15 +26,15 @@
 
 ### 1. 下载与校验
 
-前往 [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)，或直接下载 [v0.1.2 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.2/caj2pdf-py-0.1.2-win64-portable.zip)。
+前往 [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)，或直接下载 [v0.1.3 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.3/caj2pdf-py-0.1.3-win64-portable.zip)。
 
 在下载目录打开 PowerShell，执行：
 
 ```powershell
-Get-FileHash .\caj2pdf-py-0.1.2-win64-portable.zip -Algorithm SHA256
+Get-FileHash .\caj2pdf-py-0.1.3-win64-portable.zip -Algorithm SHA256
 ```
 
-比较输出的 `Hash` 与 CNB 发布说明中的 SHA256。也可从 [GitHub 发布页](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.2) 下载同一份便携包和 `SHA256SUMS.txt`，核对便携包对应的那一行。程序未使用商业代码签名；若 SmartScreen 提示“未知发布者”，请先完成校验，再决定是否选择“更多信息 → 仍要运行”。
+比较输出的 `Hash` 与 CNB 发布说明中的 SHA256。也可从 [GitHub 发布页](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.3) 下载同一份便携包和 `SHA256SUMS.txt`，核对便携包对应的那一行。程序未使用商业代码签名；若 SmartScreen 提示“未知发布者”，请先完成校验，再决定是否选择“更多信息 → 仍要运行”。
 
 > **v0.1.0 安装版用户请先备份。** 原版卸载程序会清理安装文件夹。若曾将论文、输出文件或其他个人文件放在其中，请先移到安装目录之外，再卸载或升级。便携版不使用卸载程序。v0.1.1 安装版改为只卸载程序文件，升级时旧版独有文件可能留在目录内。
 
@@ -52,6 +52,10 @@ Get-FileHash .\caj2pdf-py-0.1.2-win64-portable.zip -Algorithm SHA256
 ### 方式 1：桌面窗口模式（`caj2pdf-gui.exe`）
 
 若自定义输出目录不可写或被同名文件占用，请在设置中更换目录，再重试失败项。批量转换时，来自不同目录的文献可能生成同名 PDF。希望每个结果都保留时请选择「自动重命名」。不要对需要保留的输出使用「覆盖」。
+
+**v0.1.2 用户请先升级。** 批量使用「覆盖」时，若某个任务的输出路径恰好是另一个任务的输入 PDF，旧版可能覆盖那份原件。尚未升级时请选择「自动重命名」，并将原件备份到输出目录之外。升级无法找回已被覆盖的文件。
+
+从 v0.1.3 起，同一次选择的文件会一起登记，程序在写入前再次检查同一队列的输入路径。其他队列和独立命令行任务不共享这项保护，命令行 `--force` 的行为不变。
 
 「覆盖」会替换普通的旧输出，但会保护仍在队列中的输入原件。例如将同一目录的 `论文.hn` 和 `论文.pdf` 一起加入队列，转换前者时会另存为 `论文 (1).pdf`，若编号已被占用则继续递增。转换中途加入或已完成但仍留在队列中的文件同样受保护。移出队列后，该路径不再享有这项保护。
 

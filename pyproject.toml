@@ -1,6 +1,6 @@
 [project]
 name = "caj2pdf-py"
-version = "0.1.2"
+version = "0.1.3"
 description = "Convert CNKI CAJ-family documents (CAJ, HN, KDH, C8, PDF) to PDF, with batch processing and a UI"
 readme = "README.md"
 license = "MIT"

@@ -2,6 +2,16 @@
 
 All notable changes to `caj2pdf-py` are documented here.
 
+## [0.1.3] - 2026-12-27
+
+- In 0.1.2, batch Overwrite could replace another queued input PDF when an
+  output used the same path. Upgrade before running such batches.
+- Batch selections are registered together. Before saving, Overwrite checks
+  the input paths still in this queue, including completed jobs and files
+  added during conversion. A conflicting result gets a free numbered name.
+- Ordinary outputs and files outside this queue can still be replaced.
+  This change does not restore overwritten files or change CLI `--force`.
+
 ## [0.1.2] - 2026-12-26
 
 - Batch conversion reports unavailable output directories as retryable failures.

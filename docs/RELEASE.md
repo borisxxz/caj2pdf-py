@@ -4,7 +4,7 @@
 
 - 仓库：https://cnb.cool/boris007/caj2pdf-py
 - Release 列表：https://cnb.cool/boris007/caj2pdf-py/-/releases
-- 当前 Release：https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.1.2
+- 当前 Release：https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.1.3
 - CNB OpenAPI 规范：https://api.cnb.cool/swagger.json
 
 > **重要**：仓库中的 `.github/workflows/release.yml` 是 GitHub Actions 语法，在 cnb.cool 上不会运行。GitHub 发布成功后按第 5–8 节镜像和回读核验。两站同一标签必须指向同一提交。
@@ -132,6 +132,11 @@ test -n "$TOKEN" || { echo '未找到 CNB 凭据' >&2; exit 1; }
 ```bash
 RELEASE_BODY="$(cat <<EOF
 caj2pdf-py $VERSION — Windows 便携版（无需安装 Python）
+
+## 批量转换原件保护
+v0.1.2 使用「覆盖」时可能将同一队列中的另一份输入 PDF 当成旧输出替换。
+v0.1.3 写入前复查仍在队列中的原件，遇到同名冲突时另存为带编号的 PDF。
+普通旧输出和已移出队列的文件仍可能被替换。要保留每份结果，请选择「自动重命名」。升级无法恢复已经被覆盖的文件。
 
 ## 下载
 - $PORTABLE_NAME
