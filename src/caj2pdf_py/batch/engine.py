@@ -34,7 +34,7 @@ from .models import (
     default_data_dir,
     resolve_font_dir,
 )
-from .naming import commit_temp_file, plan_output, remove_temp_file
+from .naming import commit_temp_file, next_available_path, plan_output, remove_temp_file
 from .store import BatchStore
 
 ProgressCallback = Callable[[float], None]
@@ -355,10 +355,10 @@ class BatchEngine:
                 status=JobStatus.PENDING,
                 expires_at=expires_at,
             )
-            self.store.add_job(job, initial_log=f"已加入队列：{display_name}")
             added.append(job)
 
         if added:
+            self.store.add_jobs([(job, f"已加入队列：{job.source_name}") for job in added])
             with self._cv:
                 self._cv.notify_all()
             self._notify_listeners()
@@ -750,11 +750,16 @@ class BatchEngine:
                 if cancel_event.is_set():
                     raise OperationCancelledError()
                 try:
-                    commit_temp_file(
-                        temp_path,
-                        output_path,
-                        allow_overwrite=(settings.conflict_policy is ConflictPolicy.OVERWRITE),
-                    )
+                    if settings.conflict_policy is ConflictPolicy.OVERWRITE:
+                        # A PDF can join the queue after conversion has started.
+                        # Check again at publication, including completed inputs.
+                        with self.store.protected_inputs() as inputs:
+                            replace = output_path.resolve() not in inputs
+                            if not replace:
+                                output_path = next_available_path(output_path, avoid=inputs)
+                            commit_temp_file(temp_path, output_path, allow_overwrite=replace)
+                    else:
+                        commit_temp_file(temp_path, output_path, allow_overwrite=False)
                     break
                 except FileExistsError:
                     # Another worker can publish after planning. Reuse this completed PDF.

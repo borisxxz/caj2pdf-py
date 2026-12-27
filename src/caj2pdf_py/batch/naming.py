@@ -98,7 +98,7 @@ def plan_output(
             temp = _temp_path_for(candidate)
             return OutputPlan(output_path=candidate, temp_path=temp, skip_existing=True)
         if settings.conflict_policy is ConflictPolicy.RENAME:
-            candidate = _next_available_path(candidate, avoid=source_resolved)
+            candidate = next_available_path(candidate, avoid={source_resolved})
 
     temp = _temp_path_for(candidate)
     return OutputPlan(output_path=candidate, temp_path=temp, skip_existing=False)
@@ -109,14 +109,15 @@ def _temp_path_for(final_path: Path) -> Path:
     return final_path.with_name(f".{uuid.uuid4().hex}.caj2pdf.tmp")
 
 
-def _next_available_path(base: Path, *, avoid: Path) -> Path:
+def next_available_path(base: Path, *, avoid: set[Path]) -> Path:
+    """Find a free numbered sibling without reusing a registered input path."""
     stem = base.stem
     suffix = base.suffix or ".pdf"
     parent = base.parent
     index = 1
     while True:
         candidate = parent / f"{stem} ({index}){suffix}"
-        if not os.path.lexists(candidate) and candidate.resolve() != avoid:
+        if not os.path.lexists(candidate) and candidate.resolve() not in avoid:
             return candidate
         index += 1
 

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import sqlite3
 import threading
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+from pypdf import PdfReader, PdfWriter
 from test_inspect import hn_b, image_c8, image_hn_with_bookmarks
 
 from caj2pdf_py.batch import (
@@ -325,6 +327,100 @@ def test_simultaneous_same_name_jobs_do_not_replace_each_other(
         for job in done:
             assert Path(job.output_path).read_bytes() == job.source_name.encode()
         assert not list(tmp_path.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("enqueue_during_conversion", [False, True])
+def test_overwrite_preserves_another_queued_original(
+    tmp_path: Path, enqueue_during_conversion: bool
+) -> None:
+    source = tmp_path / "paper.hn"
+    source.write_bytes(image_hn_with_bookmarks(1))
+    original = tmp_path / "paper.pdf"
+    original.write_bytes(image_c8())
+    before = original.read_bytes()
+    # A pre-existing numbered result is not a free slot either.
+    occupied = tmp_path / "paper (1).pdf"
+    occupied.write_bytes(b"previous result")
+
+    def convert(job, temp, *args):
+        if job.source_name == source.name and enqueue_during_conversion:
+            engine.enqueue_files([original])
+        temp.write_bytes(job.source_name.encode())
+
+    with BatchEngine(tmp_path / "state", converter=convert) as engine:
+        engine.update_settings(BatchSettings(conflict_policy=ConflictPolicy.OVERWRITE))
+        inputs = [source] if enqueue_during_conversion else [source, original]
+        first = engine.enqueue_files(inputs)[0]
+        engine.start()
+        assert engine.wait_idle(15)
+        assert original.read_bytes() == before
+        assert occupied.read_bytes() == b"previous result"
+        result = engine.get_job(first.id)
+        assert result.status == JobStatus.COMPLETED
+        assert Path(result.output_path) == tmp_path / "paper (2).pdf"
+        assert Path(result.output_path).read_bytes() == b"paper.hn"
+        assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_real_pdf_conversion_cannot_replace_another_input_in_custom_dir(tmp_path: Path) -> None:
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    source = inputs / "论文.pdf"
+    original = tmp_path / "论文.pdf"
+    for path, width in [(source, 180), (original, 320)]:
+        writer = PdfWriter()
+        writer.add_blank_page(width=width, height=400)
+        writer.write(path)
+    originals = {path: path.read_bytes() for path in (source, original)}
+
+    with BatchEngine(tmp_path / "state") as engine:
+        engine.update_settings(
+            BatchSettings(
+                output_mode=OutputMode.CUSTOM_DIR,
+                output_dir=str(tmp_path),
+                conflict_policy=ConflictPolicy.OVERWRITE,
+                concurrency=2,
+            )
+        )
+        selection = engine.enqueue_files([source, original])
+        engine.start()
+        assert engine.wait_idle(15)
+        for job in selection:
+            result = engine.get_job(job.id)
+            assert result.status == JobStatus.COMPLETED, result.error_message
+            output = Path(result.output_path)
+            assert output not in originals
+            assert output.read_bytes() == originals[Path(job.source_path)]
+            assert len(PdfReader(output).pages) == 1
+    assert {path: path.read_bytes() for path in originals} == originals
+
+
+def test_selection_registration_rolls_back_on_duplicate_id(tmp_path: Path) -> None:
+    with BatchEngine(tmp_path / "state", auto_inspect=False) as engine:
+        with pytest.raises(sqlite3.IntegrityError):
+            engine.enqueue_files(
+                [tmp_path / "paper.hn", tmp_path / "paper.pdf"], job_ids=["same", "same"]
+            )
+        assert engine.list_jobs() == []
+        assert engine.list_logs("same") == []
+
+
+def test_overwrite_still_replaces_non_input_results(tmp_path: Path) -> None:
+    source = tmp_path / "paper.hn"
+    source.write_bytes(image_hn_with_bookmarks(1))
+    result = tmp_path / "paper.pdf"
+    result.write_bytes(b"previous result")
+
+    def convert(job, temp, *args):
+        temp.write_bytes(b"new result")
+
+    with BatchEngine(tmp_path / "state", converter=convert) as engine:
+        engine.update_settings(BatchSettings(conflict_policy=ConflictPolicy.OVERWRITE))
+        job = engine.enqueue_files([source])[0]
+        engine.start()
+        assert engine.wait_idle(15)
+        assert engine.get_job(job.id).status == JobStatus.COMPLETED
+        assert result.read_bytes() == b"new result"
 
 
 def test_engine_cancellation_leaves_no_temporary_files(tmp_path: Path) -> None:

@@ -7,6 +7,8 @@ import shutil
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 from .models import (
@@ -196,8 +198,13 @@ class BatchStore:
     # --- Jobs ---
 
     def add_job(self, job: Job, initial_log: str | None = None) -> Job:
-        with self._lock:
-            self._conn.execute(
+        self.add_jobs([(job, initial_log)])
+        return job
+
+    def add_jobs(self, entries: Sequence[tuple[Job, str | None]]) -> None:
+        """Expose a whole selection to the scheduler in one transaction."""
+        with self._lock, self._conn:
+            self._conn.executemany(
                 """
                 INSERT INTO jobs (
                     id, created_at, updated_at, source_name, source_path, source_size,
@@ -207,12 +214,21 @@ class BatchStore:
                     unsupported_reason, attempts, expires_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                _job_params(job),
+                (_job_params(job) for job, _ in entries),
             )
-            if initial_log:
-                self._insert_log_unlocked(job.id, "INFO", initial_log, job.created_at)
-            self._conn.commit()
-        return job
+            for job, initial_log in entries:
+                if initial_log:
+                    self._insert_log_unlocked(job.id, "INFO", initial_log, job.created_at)
+
+    @contextmanager
+    def protected_inputs(self) -> Iterator[set[Path]]:
+        """Keep queue membership stable through the final file replacement."""
+        with self._lock, self._conn:
+            self._conn.execute("BEGIN IMMEDIATE")
+            # Enqueue stores absolute, resolved paths. Path comparison also handles
+            # Windows case variants without SQLite's ASCII-only NOCASE collation.
+            rows = self._conn.execute("SELECT source_path FROM jobs")
+            yield {Path(row[0]) for row in rows}
 
     def update_job(self, job: Job, log_entry: tuple[str, str] | None = None) -> Job:
         now = time.time()
