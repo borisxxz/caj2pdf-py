@@ -109,6 +109,8 @@ if (-not $SkipInstaller) {
     if (Test-Path $InstallerExe) { Remove-Item -Force $InstallerExe }
     & $Iscc /Qp "/DMyAppVersion=$Version" (Join-Path $ScriptDir 'caj2pdf.iss')
     if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed (exit $LASTEXITCODE)" }
+    $SetupInfo = (Get-Item -LiteralPath $InstallerExe).VersionInfo
+    & (Join-Path $ScriptDir 'verify_installer_version.ps1') -VersionInfo $SetupInfo -ExpectedVersion $Version
     $Artifacts += $InstallerExe
 }
 

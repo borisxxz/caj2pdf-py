@@ -6,6 +6,7 @@ import hashlib
 import re
 import runpy
 import shutil
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -124,10 +125,11 @@ def test_release_version_matches_lock_installer_and_downloads() -> None:
     name, version = project["name"], project["version"]
     packages = tomllib.loads(read("uv.lock"))["package"]
     assert [p["version"] for p in packages if p["name"] == name] == [version]
-    defaults = re.findall(
-        r'^\s*#define MyAppVersion "([^"]+)"', read("packaging/caj2pdf.iss"), re.M
-    )
+    installer = read("packaging/caj2pdf.iss")
+    defaults = re.findall(r'^\s*#define MyAppVersion "([^"]+)"', installer, re.M)
     assert defaults == [version]
+    for field in ("Version", "TextVersion", "ProductVersion", "ProductTextVersion"):
+        assert re.findall(rf"^VersionInfo{field}=(.*)$", installer, re.M) == ["{#MyAppVersion}"]
     assert f"## [{version}] -" in read("CHANGELOG.md")
     assert f"/releases/tag/v{version}" in read("docs/RELEASE.md")
     workflow = read(".github/workflows/release.yml")
@@ -139,6 +141,47 @@ def test_release_version_matches_lock_installer_and_downloads() -> None:
         assert f"/releases/tag/v{version}" in text
         assert f"/releases/download/v{version}/{portable}" in text
         assert f"Get-FileHash .\\{portable} -Algorithm SHA256" in text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows installer version resources")
+def test_installer_checks_text_and_numeric_versions_without_executing_setup() -> None:
+    # Inno pads the text fields with spaces. The published 0.1.4 installer
+    # had a blank FileVersion and zero numeric fields despite correct product text.
+    probe = r"""
+    $ErrorActionPreference = 'Stop'
+    $checker = '.\packaging\verify_installer_version.ps1'
+    $info = [pscustomobject]@{
+        FileVersion = '1.2.3   '; ProductVersion = '1.2.3   '
+        FileMajorPart = 1; FileMinorPart = 2; FileBuildPart = 3; FilePrivatePart = 0
+        ProductMajorPart = 1; ProductMinorPart = 2; ProductBuildPart = 3; ProductPrivatePart = 0
+    }
+    & $checker -VersionInfo $info -ExpectedVersion '1.2.3'
+    foreach ($key in 'FileVersion', 'ProductVersion', 'FileBuildPart', 'ProductPrivatePart') {
+        $bad = $info.psobject.Copy()
+        $bad.$key = if ($key -eq 'FileVersion') { '   ' } else { '9' }
+        try { & $checker -VersionInfo $bad -ExpectedVersion '1.2.3' }
+        catch {
+            if ($_.Exception.Message -notlike 'Installer * version mismatch:*') { throw }
+            continue
+        }
+        throw "Accepted wrong $key"
+    }
+    exit 0
+    """
+    subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            probe,
+        ],
+        cwd=ROOT,
+        timeout=30,
+        check=True,
+    )
 
 
 def test_mismatched_release_tag_fails_before_reading_files(
