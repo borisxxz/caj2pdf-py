@@ -8,6 +8,7 @@ import re
 import stat
 import tomllib
 import zipfile
+from email.parser import BytesHeaderParser
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +22,7 @@ def checksum(path: Path) -> str:
 
 def verify_archive(path: Path, version: str) -> None:
     """Inspect the shipped ZIP, not just the pre-packaging directory."""
+    metadata_path = f"_internal/caj2pdf_py-{version}.dist-info/METADATA"
     required = {
         "caj2pdf-py.exe",
         "caj2pdf-gui.exe",
@@ -28,7 +30,7 @@ def verify_archive(path: Path, version: str) -> None:
         "LICENSE",
         "README.md",
         "USER_GUIDE.md",
-        f"_internal/caj2pdf_py-{version}.dist-info/METADATA",
+        metadata_path,
     }
     seen: set[str] = set()
     runtime = False
@@ -56,6 +58,20 @@ def verify_archive(path: Path, version: str) -> None:
                 raise ValueError(f"unexpected font or document: {name}")
             if item.name in {"direct_url.json", "uv_build.json", "uv_cache.json"}:
                 raise ValueError(f"local build metadata in ZIP: {name}")
+            if re.fullmatch(
+                r"_internal/(?:caj2pdf[_-]py|bey5zsd[_-]nj)-[^/]+\.dist-info/metadata", key
+            ):
+                if relative != metadata_path:
+                    raise ValueError(f"unexpected application metadata: {name}")
+                # The directory name alone cannot establish the runtime version.
+                fields = BytesHeaderParser().parsebytes(archive.read(info))
+                names = fields.get_all("Name", [])
+                if (
+                    len(names) != 1
+                    or str(names[0]).lower().replace("_", "-") != "caj2pdf-py"
+                    or fields.get_all("Version") != [version]
+                ):
+                    raise ValueError(f"expected application metadata for caj2pdf-py {version}")
             if info.file_size:
                 required.discard(relative)
                 if re.fullmatch(r"_internal/python3[0-9]+\.dll", key):

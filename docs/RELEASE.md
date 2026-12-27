@@ -4,7 +4,7 @@
 
 - 仓库：https://cnb.cool/boris007/caj2pdf-py
 - Release 列表：https://cnb.cool/boris007/caj2pdf-py/-/releases
-- 当前 Release：https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.1.3
+- 当前 Release：https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.1.4
 - CNB OpenAPI 规范：https://api.cnb.cool/swagger.json
 
 > **重要**：仓库中的 `.github/workflows/release.yml` 是 GitHub Actions 语法，在 cnb.cool 上不会运行。GitHub 发布成功后按第 5–8 节镜像和回读核验。两站同一标签必须指向同一提交。
@@ -21,7 +21,7 @@
 
 ## 2. 准备版本
 
-更新 `pyproject.toml` 中的 `version`，并同步 `CHANGELOG.md`、`README.md` 和 `docs/USER_GUIDE.md` 中的版本号与 Release 下载链接。便携包的 SHA256 只写入 Release 描述，不写进 README / USER_GUIDE，避免文档被打进便携包后出现自引用哈希。随后提交版本变更：
+更新 `pyproject.toml` 中的 `version`，同步 `CHANGELOG.md`、`README.md`、`docs/USER_GUIDE.md`、本页及工作流发布正文中的版本和链接。便携包的 SHA256 只写入 Release 描述，不写进 README / USER_GUIDE，避免文档被打进便携包后出现自引用哈希。
 
 ```bash
 VERSION='x.y.z'
@@ -29,13 +29,14 @@ TAG="v$VERSION"
 REPO='boris007/caj2pdf-py'
 
 uv lock --check
-git add pyproject.toml uv.lock CHANGELOG.md README.md docs/USER_GUIDE.md docs/RELEASE.md packaging/caj2pdf.iss
+uv run --locked --group packaging pytest -q tests/unit/test_app_version.py tests/unit/test_portable.py
+git add pyproject.toml uv.lock CHANGELOG.md README.md docs/USER_GUIDE.md docs/RELEASE.md packaging/caj2pdf.iss .github/workflows/release.yml
 git commit -m "chore(release): prepare $TAG"
 git tag -a "$TAG" -m "Release $TAG"
 git checkout "$TAG"
 ```
 
-提前同步 uv.lock 中本项目的版本和安装包默认版本。源码运行时从项目的 `pyproject.toml` 读取版本，安装和冻结版本使用分发元数据。构建脚本会检查元数据与两个启动器的版本。先创建本地标签并检出，可确保最终发布产物确实来自该标签对应的提交。若后续校验失败，删除本地标签修正后再重建：
+提前同步 uv.lock 中本项目的版本和安装包默认版本。源码运行时从项目的 `pyproject.toml` 读取版本，安装和冻结版本使用分发元数据。构建脚本会检查元数据与两个启动器的版本。便携包校验还会读取 ZIP 内应用的 `METADATA`，检查项目名和版本号。先创建本地标签并检出，可确保最终发布产物确实来自该标签对应的提交。若后续校验失败，删除本地标签修正后再重建：
 
 ```bash
 git tag -d "$TAG"
@@ -133,26 +134,33 @@ test -n "$TOKEN" || { echo '未找到 CNB 凭据' >&2; exit 1; }
 RELEASE_BODY="$(cat <<EOF
 caj2pdf-py $VERSION — Windows 便携版（无需安装 Python）
 
-## 批量转换原件保护
-v0.1.2 使用「覆盖」时可能将同一队列中的另一份输入 PDF 当成旧输出替换。
-v0.1.3 写入前复查仍在队列中的原件，遇到同名冲突时另存为带编号的 PDF。
-普通旧输出和已移出队列的文件仍可能被替换。要保留每份结果，请选择「自动重命名」。升级无法恢复已经被覆盖的文件。
+## v0.1.4 批量转换与文件保护
+升级前请退出所有实例，备份原件、结果和整个 data 文件夹。v0.1.3 的单项重试可能同时启动其他等待任务，在「覆盖」模式下替换旧结果。清理网页任务也可能删除同目录的其他文件。升级无法恢复已丢失的文件。
+
+单项重试会重新检查所选文档。清理网页任务会保留同目录的其他文件及同一队列登记的其他输入。两个实例不能同时接管同一队列。迁移后请核对原路径。要保留每份结果，请选择「自动重命名」。
 
 ## 下载
 - $PORTABLE_NAME
 
 ## 使用
-1. 将便携包解压到任意可写目录。
+1. 将便携包解压到新的可写目录。
 2. 双击 caj2pdf-gui.exe 打开桌面窗口。
 3. 命令行使用 caj2pdf-py.exe，例如：caj2pdf-py.exe convert 论文.caj -o 论文.pdf
 
-数据保存在同级 .\data 目录；不再使用时直接删除整个解压文件夹即可。
+窗口标题、命令行 --version 和启动器属性都能查看版本。数据保存在同级 .\data 目录。请在删除解压文件夹前备份所需文件。
+
+## v0.1.4 Batch conversion and file protection
+Close all instances and back up your originals, results and portable data folder. In v0.1.3, retrying one job could start unrelated jobs and overwrite results. Web cleanup could delete other files in the same folder. Upgrading cannot recover lost files.
+
+Retry rechecks the selected document. Cleanup preserves sibling files and other inputs registered in this queue. Only one instance can run a queue. Check paths after moving a queue. Choose Rename to keep every result.
+
+Verify the ZIP against the digest below, extract it to a new directory and open caj2pdf-gui.exe. Check the version in the title or launcher properties. For native text pages, check the font path in Settings, save and retry. Fonts are not bundled.
 
 ## SHA256
 $PORTABLE_SHA256  $PORTABLE_NAME
 
 ## 说明
-- C8 / HN-B 原生文字页需要外部字体；已安装 CAJViewer 时会自动探测。
+- C8 / HN-B 原生文字页需要外部字体。可在「设置」中检查字体路径，保存后重试。
 - 转换规则参照 caj2pdf-rust（MIT）实现；全程本地离线处理，不附带字体与样例文档。
 - 完整说明见仓库 docs/USER_GUIDE.md。
 EOF

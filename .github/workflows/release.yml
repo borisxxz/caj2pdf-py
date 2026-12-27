@@ -79,15 +79,25 @@ jobs:
           fail_on_unmatched_files: true
           overwrite_files: false
           body: |
-            **v0.1.2 用户请注意**，批量使用「覆盖」时，输出可能替换同一队列中的另一份输入 PDF。
-            v0.1.3 在写入前检查仍在队列中的输入路径，遇到冲突时保留原件并为输出另选空闲编号。
-            普通旧输出和已移出队列的文件仍可能被替换。升级无法恢复已经被覆盖的文件。
+            ## v0.1.4 · 批量转换与文件保护
 
-            批量转换时，两个同名任务遇到冲突会按所选策略跳过或自动重命名。要保留每个结果，请选择自动重命名。
-            自定义输出目录不可用时，任务会显示失败。修改目录后即可重试，无需重启。
-            Windows x64 提供便携 ZIP 和安装版 EXE。下载后请核对 SHA256SUMS.txt 中对应文件的摘要。
-            如使用 v0.1.0 安装版，请在卸载或升级前将个人文件移出安装目录，旧版卸载程序会清理整个目录。
-            文字页字体路径可以留空，程序将按需检查 CAJ2PDF_FONT_DIRS 和 CAJViewer。本软件不分发字体。
+            **升级前请退出所有实例，备份原件、结果和便携版的整个 `data` 文件夹。** v0.1.3 的单项重试可能同时启动其他等待任务，在「覆盖」模式下替换旧结果。清理网页任务还可能删除同目录的其他文件。升级无法恢复已丢失的文件。
+
+            - 单项重试会重新检查所选文档。清理网页任务时保留同目录的其他文件及同一队列登记的其他输入。
+            - 两个实例不能同时接管同一队列。复制或迁移队列后，请先核对原路径。需要保留每份结果时，请选择「自动重命名」。
+            - 窗口标题和启动器属性显示版本号。原生文字页转换失败时，可在「设置」中检查字体路径，保存后重试。程序不附带字体。
+
+            Windows x64 可选便携 ZIP 或安装版 EXE。下载后核对 `SHA256SUMS.txt`。便携版请解压到新目录，双击 `caj2pdf-gui.exe`。v0.1.0 安装版用户请在卸载或升级前将个人文件移出安装目录。
+
+            ## v0.1.4 · Batch conversion and file protection
+
+            **Close all instances and back up your originals, results and portable `data` folder before upgrading.** In v0.1.3, retrying one job could start unrelated jobs and overwrite earlier results. Web cleanup could also delete other files in a task folder. Upgrading cannot recover lost files.
+
+            - Retry rechecks the selected document. Web cleanup preserves sibling files and other inputs registered in the same queue.
+            - Only one instance can run a queue. Check the original paths after moving a queue. Choose Rename to keep every result.
+            - Check the version in the window title or launcher properties. For native text pages, check the font path in Settings, save and retry. Fonts are not bundled.
+
+            Choose the Windows x64 portable ZIP or installer EXE and verify it against `SHA256SUMS.txt`. Extract the ZIP to a new folder and open `caj2pdf-gui.exe`. If you installed v0.1.0, move personal files out of the installation directory before uninstalling or upgrading.
           files: |
             dist/caj2pdf-py-*-win64-setup.exe
             dist/caj2pdf-py-*-win64-portable.zip

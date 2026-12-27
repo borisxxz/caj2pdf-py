@@ -3,18 +3,26 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import runpy
 import shutil
+import sys
+import tomllib
 from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
 
-VERIFY = runpy.run_path(str(Path(__file__).resolve().parents[2] / "packaging/verify_portable.py"))
+ROOT = Path(__file__).resolve().parents[2]
+VERIFY = runpy.run_path(str(ROOT / "packaging/verify_portable.py"))
 VERSION = "1.2.3"
+METADATA_PATH = f"_internal/caj2pdf_py-{VERSION}.dist-info/METADATA"
+METADATA = f"Metadata-Version: 2.4\nName: caj2pdf-py\nVersion: {VERSION}\n\n".encode()
 
 
-def _bundle(directory: Path, *, extra: str = "", omit: str = "") -> Path:
+def _bundle(
+    directory: Path, *, extra: str = "", omit: str = "", metadata: bytes = METADATA
+) -> Path:
     path = directory / f"caj2pdf-py-{VERSION}-win64-portable.zip"
     with ZipFile(path, "w") as archive:
         for name in (
@@ -25,11 +33,12 @@ def _bundle(directory: Path, *, extra: str = "", omit: str = "") -> Path:
             "USER_GUIDE.md",
             "LICENSE",
             "_internal/python311.dll",
-            f"_internal/caj2pdf_py-{VERSION}.dist-info/METADATA",
+            METADATA_PATH,
             extra,
         ):
             if name and name != omit:
-                archive.writestr(f"{path.stem}/{name}", b"fixture")
+                content = metadata if name == METADATA_PATH else b"fixture"
+                archive.writestr(f"{path.stem}/{name}", content)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     (directory / "SHA256SUMS.txt").write_bytes(f"{digest}  {path.name}\n".encode())
     return path
@@ -74,6 +83,7 @@ def test_portable_bad_manifest(tmp_path: Path) -> None:
         ("_internal/sample.HN", "", "font or document"),
         ("_internal/dist-info/direct_url.json", "", "local build metadata"),
         ("PORTABLE.FLAG", "", "duplicate archive entry"),
+        ("_internal/caj2pdf_py-0.1.0.dist-info/METADATA", "", "unexpected application metadata"),
         ("", "portable.flag", "missing or empty"),
         ("", "caj2pdf-gui.exe", "missing or empty"),
         ("", "_internal/python311.dll", "missing Python runtime"),
@@ -85,3 +95,57 @@ def test_portable_inspects_zip_even_if_hash_matches(
     _bundle(tmp_path, extra=extra, omit=omit)
     with pytest.raises(ValueError, match=error):
         VERIFY["verify"](tmp_path, VERSION, [])
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        METADATA.replace(b"1.2.3", b"1.2.2"),
+        METADATA.replace(b"caj2pdf-py", b"unrelated"),
+        METADATA.replace(b"Name: caj2pdf-py\n", b""),
+        METADATA.replace(b"Version: 1.2.3\n", b""),
+        b"Version: 1.2.2\n" + METADATA,
+        b"Name: unrelated\n" + METADATA,
+    ],
+)
+def test_portable_rejects_wrong_or_ambiguous_internal_identity(
+    tmp_path: Path, metadata: bytes
+) -> None:
+    _bundle(tmp_path, metadata=metadata)
+    with pytest.raises(ValueError, match="application metadata"):
+        VERIFY["verify"](tmp_path, VERSION, [])
+
+
+def test_release_version_matches_lock_installer_and_downloads() -> None:
+    def read(name: str) -> str:
+        return (ROOT / name).read_text(encoding="utf-8")
+
+    project = tomllib.loads(read("pyproject.toml"))["project"]
+    name, version = project["name"], project["version"]
+    packages = tomllib.loads(read("uv.lock"))["package"]
+    assert [p["version"] for p in packages if p["name"] == name] == [version]
+    defaults = re.findall(
+        r'^\s*#define MyAppVersion "([^"]+)"', read("packaging/caj2pdf.iss"), re.M
+    )
+    assert defaults == [version]
+    assert f"## [{version}] -" in read("CHANGELOG.md")
+    assert f"/releases/tag/v{version}" in read("docs/RELEASE.md")
+    workflow = read(".github/workflows/release.yml")
+    body = workflow.split("          body: |", 1)[1].split("          files: |", 1)[0]
+    assert f"## v{version} " in body
+    portable = f"{name}-{version}-win64-portable.zip"
+    for page in ("README.md", "docs/USER_GUIDE.md"):
+        text = read(page)
+        assert f"/releases/tag/v{version}" in text
+        assert f"/releases/download/v{version}/{portable}" in text
+        assert f"Get-FileHash .\\{portable} -Algorithm SHA256" in text
+
+
+def test_mismatched_release_tag_fails_before_reading_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["verify_portable.py", "--dist", str(tmp_path), "--tag", "v0"])
+    with pytest.raises(SystemExit) as error:
+        VERIFY["main"]()
+    assert error.value.code == 2
+    assert "release tag must be v" in capsys.readouterr().err

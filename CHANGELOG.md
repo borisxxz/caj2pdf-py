@@ -2,7 +2,12 @@
 
 All notable changes to `caj2pdf-py` are documented here.
 
-## [Unreleased]
+## [0.1.4] - 2026-12-28
+
+**Upgrading from 0.1.3** — Close all running copies and back up your originals,
+results and the portable `data` folder before upgrading. Extract the ZIP into
+a new directory. Earlier builds could start unrelated jobs when retrying one
+file or delete other files in a web task's folder during cleanup.
 
 - Retrying a task now checks its source again and leaves unrelated waiting
   jobs alone. This prevents a retry under Overwrite from replacing another
@@ -13,9 +18,14 @@ All notable changes to `caj2pdf-py` are documented here.
 - A second scheduler cannot recover a live queue. A cancellation accepted
   before publication keeps the previous output, even after a database wait.
   Desktop outputs that collide with a managed web result get a numbered name.
+- Opening a copied queue preserves temporary files that may still belong to
+  another instance. Review the original paths before starting a copied queue.
+  Independent queues and CLI `--force` do not share input protection.
 - The desktop window, browser workspace, CLI and Windows launcher properties
   show the application version. Settings can check a font path before retrying.
   The queue keeps status columns visible when errors are long.
+- Portable verification checks the project name and version inside the ZIP
+  against the expected release, even when the checksum and filename match.
 
 ## [0.1.3] - 2026-12-27
 
