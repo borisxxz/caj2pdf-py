@@ -412,9 +412,10 @@ def register_ui(
                     preview_label = ui.label("").classes("text-xs text-slate-500 -mt-2")
 
                     def update_naming_preview() -> None:
+                        settings = BatchSettings(naming_pattern=str(naming_input.value or ""))
                         sample_name = render_output_filename(
                             "示例学位论文.caj",
-                            str(naming_input.value or "{stem}.pdf"),
+                            settings.normalized().naming_pattern,
                             detected_format="HN",
                         )
                         preview_label.set_text(f"示例预览：示例学位论文.caj -> {sample_name}")

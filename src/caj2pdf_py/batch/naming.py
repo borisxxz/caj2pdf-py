@@ -33,11 +33,10 @@ def render_output_filename(
     stem = Path(source_name).stem or "document"
     fmt = (detected_format or "PDF").upper()
     date_text = (now or dt.date.today()).strftime("%Y%m%d")
-    rendered = (
-        pattern.replace("{stem}", stem)
-        .replace("{format}", fmt)
-        .replace("{date}", date_text)
-    )
+    # Expand only the template. A literal token in the source stem must never
+    # redirect an overwrite to another document, e.g. report-{format}.pdf.
+    values = {"stem": stem, "format": fmt, "date": date_text}
+    rendered = re.sub(r"\{(stem|format|date)\}", lambda match: values[match[1]], pattern)
     sanitized = sanitize_filename(rendered)
     if not sanitized.lower().endswith(".pdf"):
         sanitized += ".pdf"

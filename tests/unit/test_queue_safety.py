@@ -53,6 +53,24 @@ def _job(path: Path, name: str, status: JobStatus) -> Job:
     )
 
 
+def test_overwrite_does_not_expand_tokens_from_the_source_name(tmp_path: Path) -> None:
+    source = tmp_path / "report-{format}.pdf"
+    unrelated = tmp_path / "report-PDF.pdf"
+    original = _pdf(source)
+    existing = _pdf(unrelated, pages=2)
+    with BatchEngine(tmp_path / "data", auto_inspect=False) as engine:
+        engine.update_settings(BatchSettings(conflict_policy=ConflictPolicy.OVERWRITE))
+        job = engine.enqueue_files([source])[0]
+        engine.start()
+        assert engine.wait_idle(10)
+        result = engine.get_job(job.id)
+        assert result.status == JobStatus.COMPLETED
+        assert unrelated.read_bytes() == existing
+        assert source.read_bytes() == original
+        assert Path(result.output_path) == tmp_path / "report-{format}.converted.pdf"
+        assert Path(result.output_path).read_bytes() == original
+
+
 @pytest.mark.parametrize("cleanup", ["remove", "finished", "expired"])
 def test_cleanup_preserves_queued_inputs_and_unrelated_files(tmp_path: Path, cleanup: str) -> None:
     uploaded = tmp_path / "uploads" / "web1" / "source.pdf"

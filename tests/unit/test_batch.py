@@ -71,6 +71,16 @@ def test_settings_normalization_and_data_dir_override(
     assert norm.theme is ThemeMode.DARK
 
 
+def test_only_template_tokens_are_expanded() -> None:
+    name = render_output_filename(
+        "{date}-{format}-{stem}.hn",
+        "{stem}_{format}_{date}_{stem}_{unknown}.pdf",
+        detected_format="hn",
+        now=dt.date(2026, 12, 30),
+    )
+    assert name == "{date}-{format}-{stem}_HN_20261230_{date}-{format}-{stem}_{unknown}.pdf"
+
+
 def test_output_naming_and_conflict_policies(tmp_path: Path) -> None:
     fixed_date = dt.date(2026, 12, 5)
     assert (
