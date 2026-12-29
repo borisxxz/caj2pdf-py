@@ -19,6 +19,7 @@ from urllib.parse import quote
 
 from starlette.requests import Request
 from starlette.responses import FileResponse, PlainTextResponse, Response
+from starlette.types import Receive, Scope, Send
 
 from ..batch.models import Job, JobStatus
 from ..batch.naming import sanitize_filename
@@ -100,12 +101,15 @@ def build_batch_zip(entries: Sequence[tuple[Path, str]], temp_dir: Path) -> Path
     """
     temp_dir.mkdir(parents=True, exist_ok=True)
     zip_path = temp_dir / f".batch-{uuid.uuid4().hex[:12]}.caj2pdf.zip.tmp"
+    # Only a successfully created archive belongs to this request. A collision
+    # must neither truncate another download nor unlink it during error cleanup.
+    archive = zipfile.ZipFile(zip_path, mode="x", compression=zipfile.ZIP_STORED)
     try:
-        with zipfile.ZipFile(zip_path, mode="w", compression=zipfile.ZIP_STORED) as archive:
+        with archive:
             for source_path, arcname in entries:
                 archive.write(source_path, arcname=arcname)
     except BaseException:
-        zip_path.unlink(missing_ok=True)
+        _unlink_quietly(zip_path)
         raise
     return zip_path
 
@@ -115,6 +119,16 @@ def _unlink_quietly(path: Path) -> None:
         path.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+class _BatchZipResponse(FileResponse):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # FileResponse can return early for invalid ranges or raise while sending,
+        # bypassing background tasks. Only the temporary batch ZIP is disposable.
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            _unlink_quietly(Path(self.path))
 
 
 class DesktopResultDelivery:
@@ -197,7 +211,6 @@ class WebResultDelivery:
     ) -> None:
         """Register `/api/download/{job_id}` and `/api/download-all` on NiceGUI's FastAPI app."""
         from nicegui import app
-        from starlette.background import BackgroundTask
 
         # Replace prior routes cleanly when `register_ui` is re-invoked in tests.
         target_paths = {f"{_DOWNLOAD_ROUTE_PREFIX}/{{job_id}}", f"{_DOWNLOAD_ROUTE_PREFIX}-all"}
@@ -240,11 +253,10 @@ class WebResultDelivery:
                 **_SECURITY_HEADERS,
                 "Content-Disposition": build_content_disposition(archive_name),
             }
-            return FileResponse(
+            return _BatchZipResponse(
                 path=zip_path,
                 media_type="application/zip",
                 headers=headers,
-                background=BackgroundTask(_unlink_quietly, zip_path),
             )
 
 

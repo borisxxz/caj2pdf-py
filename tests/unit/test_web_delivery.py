@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
+import uuid
 import zipfile
 from pathlib import Path
 from urllib.parse import quote
 
+import pytest
+from starlette.requests import Request
+from starlette.routing import Route
 from starlette.testclient import TestClient
+from starlette.types import Message, Scope
 
 from caj2pdf_py.batch.engine import BatchEngine
 from caj2pdf_py.batch.models import Job, JobStatus
@@ -101,6 +107,25 @@ def test_unique_archive_names_and_batch_zip(tmp_path: Path) -> None:
         zpath.unlink(missing_ok=True)
 
 
+def test_batch_zip_owns_only_its_new_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "source.pdf"
+    source.write_bytes(b"original")
+    entries = [(source, "source.pdf")]
+    missing = (tmp_path / "missing.pdf", "missing.pdf")
+    with pytest.raises(FileNotFoundError):
+        build_batch_zip([*entries, missing], tmp_path)
+    assert list(tmp_path.iterdir()) == [source]
+
+    fixed = uuid.UUID(int=17)
+    monkeypatch.setattr(uuid, "uuid4", lambda: fixed)
+    first = build_batch_zip(entries, tmp_path)
+    original = first.read_bytes()
+    with pytest.raises(FileExistsError):
+        build_batch_zip([*entries, missing], tmp_path)
+    assert first.read_bytes() == original
+    assert source.read_bytes() == b"original"
+
+
 def test_http_download_routes_auth_unicode_and_zip_cleanup(tmp_path: Path) -> None:
     from nicegui import app
 
@@ -143,14 +168,52 @@ def test_http_download_routes_auth_unicode_and_zip_cleanup(tmp_path: Path) -> No
         with zipfile.ZipFile(io.BytesIO(zresp.content), "r") as zf:
             assert sorted(zf.namelist()) == ["中文报告 (1).pdf", "中文报告.pdf"]
             assert {zf.read(n) for n in zf.namelist()} == {b"%PDF-A", b"%PDF-B"}
-        leftover = list(engine.outputs_dir.glob("*.caj2pdf.zip.tmp"))
-        assert leftover == []
+        assert not list(engine.outputs_dir.glob("*.caj2pdf.zip.tmp"))
+
+        for header, expected in [
+            ("bytes=0-1", 206),
+            ("chars=0-1", 400),
+            ("bytes=999999-", 416),
+        ]:
+            response = client.get("/api/download-all", headers={"Range": header})
+            assert response.status_code == expected
+            if expected == 206:
+                assert response.content == b"PK"
+            assert not list(engine.outputs_dir.glob("*.caj2pdf.zip.tmp"))
+
+        # Fail after headers, when FileResponse has opened the archive.
+        route = next(
+            r for r in app.router.routes if isinstance(r, Route) and r.path == "/api/download-all"
+        )
+        scope: Scope = {
+            "type": "http",
+            "method": "GET",
+            "headers": [],
+            "asgi": {"spec_version": "2.4"},
+        }
+
+        async def receive() -> Message:
+            return {"type": "http.disconnect"}
+
+        async def interrupt(error: type[BaseException]) -> None:
+            async def send(message: Message) -> None:
+                if message["type"] == "http.response.body":
+                    assert message["body"].startswith(b"PK")
+                    raise error()
+
+            response = route.endpoint(Request(scope))
+            await response(scope, receive, send)
+
+        for failure in (OSError, asyncio.CancelledError):
+            with pytest.raises(failure):
+                asyncio.run(interrupt(failure))
+            assert not list(engine.outputs_dir.glob("*.caj2pdf.zip.tmp"))
+        assert pdf_a.read_bytes() == b"%PDF-A"
+        assert pdf_b.read_bytes() == b"%PDF-B"
 
 
 def test_default_data_dir_portable_mode(tmp_path: Path, monkeypatch: object) -> None:
     import sys
-
-    import pytest
 
     from caj2pdf_py.batch.models import default_data_dir
 
