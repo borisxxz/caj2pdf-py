@@ -432,7 +432,7 @@ def register_ui(
                                 ui.notify(f"已识别本机字体目录：{detected}", type="positive")
                             else:
                                 ui.notify(
-                                    "未检测到字体。原生文字页请指定 CAJViewer 的 "
+                                    "留空可在转换时匹配系统字体。也可指定 CAJViewer 的 "
                                     "Resource\\cajfonts，或含 cjk.* 和 latin.* 的目录。"
                                     "图像页无需配置字体。",
                                     type="info",
@@ -441,7 +441,7 @@ def register_ui(
                         def check_font_path() -> None:
                             value = str(font_input.value or "").strip() or resolve_font_dir()
                             if not value:
-                                ui.notify("未检测到文字页字体，请指定字体目录。", type="warning")
+                                ui.notify("未指定目录，转换文字页时将匹配系统字体。", type="info")
                                 return
                             issue = font_source_issue(Path(value))
                             if issue:
@@ -453,7 +453,8 @@ def register_ui(
                         ui.button("检查路径", on_click=check_font_path).props("outline dense")
 
                     ui.label(
-                        "仅原生文字页需要字体。留空时依次检测 CAJ2PDF_FONT_DIRS 和 CAJViewer。"
+                        "仅原生文字页需要字体。留空时先检测环境变量和 CAJViewer 预设，"
+                        "再按系统字体文件名和内部名称配对。"
                     ).classes("text-xs text-slate-500 dark:text-slate-400")
 
                     theme_select = ui.select(

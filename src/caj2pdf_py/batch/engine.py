@@ -37,6 +37,7 @@ from ..fonts import (
     open_fonts_from_dir,
     unreadable_font,
 )
+from ..system_fonts import open_installed_fonts
 from .models import (
     BatchSettings,
     ConflictPolicy,
@@ -109,27 +110,30 @@ def default_converter(
                 if mode in (0, 2):
                     cleaned = resolve_font_dir(font_dir)
                     if not cleaned:
-                        raise invalid(
-                            "原生文字页需要外部字体目录（如 CAJViewer 的 Resource\\cajfonts），"
-                            "请在「设置」指定完整目录或设置 CAJ2PDF_FONT_DIRS 后重试。"
-                            "自备字体目录需同时含 cjk.* 和 latin.*。"
-                        )
-                    try:
-                        opened_fonts = open_fonts_from_dir(
-                            Path(cleaned),
-                            mode,
-                            limits,
-                            cancellation,
-                            embedding=FontEmbedding.SUBSET,
-                        )
-                    except (FontLoadError, MalformedError) as exc:
-                        issue = font_source_issue(Path(cleaned)) or "请检查字体文件是否完整。"
-                        action = (
-                            "请在「设置」更正字体路径，或清空旧路径后保存并重试。"
-                            if font_dir.strip()
-                            else "请检查 CAJ2PDF_FONT_DIRS 或在「设置」指定字体目录后重试。"
-                        )
-                        raise invalid(f"外部字体加载失败：{issue}{action}") from exc
+                        opened_fonts = open_installed_fonts(limits, cancellation)
+                        if opened_fonts is None:
+                            raise invalid(
+                                "原生文字页需要外部字体目录。未找到可用的中英文字体组合。"
+                                "请在「设置」指定完整目录或设置 CAJ2PDF_FONT_DIRS 后重试。"
+                                "自备字体目录需同时含 cjk.* 和 latin.*。"
+                            )
+                    else:
+                        try:
+                            opened_fonts = open_fonts_from_dir(
+                                Path(cleaned),
+                                mode,
+                                limits,
+                                cancellation,
+                                embedding=FontEmbedding.SUBSET,
+                            )
+                        except (FontLoadError, MalformedError) as exc:
+                            issue = font_source_issue(Path(cleaned)) or "请检查字体文件是否完整。"
+                            action = (
+                                "请在「设置」更正字体路径，或清空旧路径后保存并重试。"
+                                if font_dir.strip()
+                                else "请检查 CAJ2PDF_FONT_DIRS 或在「设置」指定字体目录后重试。"
+                            )
+                            raise invalid(f"外部字体加载失败：{issue}{action}") from exc
             return convert(
                 source,
                 sink,

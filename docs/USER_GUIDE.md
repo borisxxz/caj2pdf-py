@@ -146,9 +146,25 @@ Get-FileHash .\caj2pdf-py-0.1.5-win64-portable.zip -Algorithm SHA256
 图像型文档（CAJ、PDF、KDH、HN-A、图像型 C8）**不需要任何字体**即可直接转换。只有 **C8 与 HN-B 原生文字页**需要外部 OpenType 字体，可通过以下任意一种方式提供：
 
 1. **自动检测本机 CAJViewer（推荐）**：若电脑已安装 CAJViewer 9.0（包含完整 9 个 `HG*_CNKI` 字体文件），程序会自动识别 `...\TTKN\CAJViewer*\Resource\cajfonts` 及 Windows `simsun.ttc`（若需禁用请传 `--no-system-fonts`）。
-2. **环境变量 `CAJ2PDF_FONT_DIRS`**：设置为字体目录或外置 `caj2pdf-fonts-v1.bin` 路径（多个路径用 `;` 分隔）。
-3. **图形界面设置**：在「设置 → 文字页字体目录」中填写路径，或点击「自动检测」将找到的路径填入设置。留空时，每次转换原生文字页都会依次检查环境变量和本机 CAJViewer。已保存的路径优先，搬迁电脑后如路径失效，请先清空旧值再保存并重试。
+2. **环境变量 `CAJ2PDF_FONT_DIRS`**：设置为字体目录或外置 `caj2pdf-fonts-v1.bin` 路径（多个路径在 Windows 用 `;`，在 macOS 和 Linux 用 `:` 分隔）。
+3. **图形界面设置**：在「设置 → 文字页字体目录」中填写路径，或点击「自动检测」将找到的路径填入设置。留空时，每次转换原生文字页都会依次检查环境变量和本机 CAJViewer 预设，再尝试系统字体组合。已保存的路径优先，搬迁电脑后如路径失效，请先清空旧值再保存并重试。
 4. **自定义角色目录（`--fonts DIR`）**：目录内至少包含 `cjk.ttf`（或 `.otf`/`.ttc`）与 `latin.ttf`，可选 `alternate-latin`、`decoration`、`symbols`、`latin-state3`、`latin-state28`、`latin-state31`、`cjk-sans`、`cjk-kai`、`cjk-system`。也可通过 `--font-cjk FILE[#N]` 等参数逐角色指定（支持 TTC 集合面索引 `#N`）。
+
+<a id="installed-fonts"></a>
+
+### 配对已安装的中英文字体（开发分支）
+
+无需复制或改名字体。设置留空且找不到上述预设时，程序会在转换原生文字页时尝试配对。按钮「自动检测」仅回填单个预设目录或字体包，跨目录的系统字体组合不会保存为固定路径。
+
+- Windows 查找当前用户的 `Microsoft/Windows/Fonts` 和系统 `Fonts`。例如宋体 `simsun.ttc` 和 `times.ttf`。
+- macOS 查找用户及全局 `Library/Fonts` 和 `/System/Library/Fonts`。例如 `Songti.ttc` 和 `Times.ttc`。
+- Linux 查找 XDG 数据目录下的 `fonts` 和 `~/.fonts`。例如 `NotoSerifCJK-Regular.ttc` 和 `DejaVuSans.ttf`。
+
+设置 `CAJ2PDF_FONT_DIRS` 后，系统字体扫描只在列出的绝对路径内进行，空值会关闭这一层扫描。原有预设目录和 CAJViewer 的优先级不变。需要完全关闭自动探测时使用命令行 `--no-system-fonts`。显式选择失效路径将提示修正，不会静默换用其他字体。
+
+每次最多扫描 20,000 项、子目录 6 层和单文件 64 个字体面。程序只尝试已知文件名，并检查字体内部 PostScript 名称与子集嵌入权限。系统字体可能缺少专用符号，遇到缺字时请指定完整的 CAJViewer 字体目录。程序不随包提供字体。
+
+候选表、排序和扫描上限参考 [rwv/caj2pdf-rust v0.8.1 的系统字体实现](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/crates/caj2pdf-cli/src/system_fonts.rs)（MIT）。
 
 ---
 

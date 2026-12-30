@@ -291,7 +291,8 @@ def test_batch_default_converter_wires_font_dir(
 ) -> None:
     from caj2pdf_py.batch import models
 
-    monkeypatch.delenv("CAJ2PDF_FONT_DIRS", raising=False)
+    # Isolate missing-font cases from the host operating system.
+    monkeypatch.setenv("CAJ2PDF_FONT_DIRS", "")
     monkeypatch.setattr(models, "detect_default_font_dir", lambda: "")
     recs = struct.pack("<HHHHHHHH", 0x8001, 500, 0x8002, 0x10A5, 300, 0xD6D0, 0x8004, 0)
     in_file = tmp_path / "native.caj"
@@ -347,7 +348,8 @@ def test_native_missing_fonts_guidance_and_opt_out(
     out = tmp_path / "result.pdf"
     out.write_bytes(b"existing result")
     args = ["convert", str(src), "-o", str(out), "--force"]
-    monkeypatch.delenv("CAJ2PDF_FONT_DIRS", raising=False)
+    # Isolate missing-font cases from the host operating system.
+    monkeypatch.setenv("CAJ2PDF_FONT_DIRS", "")
     monkeypatch.setattr(models, "detect_default_font_dir", lambda: "")
     err = io.BytesIO()
     assert run(parse(args), None, io.BytesIO(), err, NEVER_CANCEL) == EXIT_FAILURE
@@ -375,7 +377,8 @@ def test_batch_retry_discovers_fonts_without_restarting_or_rewriting_pdf(
     from caj2pdf_py.batch.engine import BatchEngine
     from caj2pdf_py.batch.models import BatchSettings, JobStatus, OutputMode
 
-    monkeypatch.delenv("CAJ2PDF_FONT_DIRS", raising=False)
+    # Isolate missing-font cases from the host operating system.
+    monkeypatch.setenv("CAJ2PDF_FONT_DIRS", "")
     monkeypatch.setattr(models, "detect_default_font_dir", lambda: "")
     native = tmp_path / "原生文字.c8"
     recs = struct.pack("<HHHHHHHH", 0x8001, 500, 0x8002, 0x10A5, 300, 0xD6D0, 0x8004, 0)

@@ -2,6 +2,13 @@
 
 All notable changes to `caj2pdf-py` are documented here.
 
+## [Unreleased]
+
+- Native C8/HN-B conversions in CLI and batch mode now look for compatible installed CJK
+  and Latin fonts when no explicit fonts or presets are available. The bounded search
+  checks PostScript names and embedding permissions, including nonzero collection faces.
+  See the [font guide](docs/USER_GUIDE.md#installed-fonts) for priorities and opt-out.
+
 ## [0.1.5] - 2026-12-30
 
 **Close all instances and back up your originals, results and portable `data` folder before upgrading.** In v0.1.4, converting `report-{format}.pdf` with Overwrite could replace a neighboring `report-PDF.pdf`. Use Rename on older versions. Upgrading cannot recover lost files.
