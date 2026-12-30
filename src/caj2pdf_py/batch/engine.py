@@ -57,6 +57,9 @@ ConverterFn = Callable[
 ]
 StateListener = Callable[[], None]
 
+# Bound races with other writers. Existing numbered files don't consume attempts.
+_MAX_PUBLICATION_ATTEMPTS = 16
+
 
 class _EngineProgress(Progress):
     """Bridges core `Progress` callbacks to per-job progress updates and cancellation."""
@@ -821,7 +824,7 @@ class BatchEngine:
                     job, temp_path, self.limits, cancellation, report_progress
                 )
             out_size = temp_path.stat().st_size
-            while True:
+            for attempt in range(1, _MAX_PUBLICATION_ATTEMPTS + 1):
                 if cancel_event.is_set():
                     raise OperationCancelledError()
                 try:
@@ -841,6 +844,15 @@ class BatchEngine:
                     if settings.conflict_policy is ConflictPolicy.SKIP:
                         skip_existing(output_path)
                         return
+                    if attempt == _MAX_PUBLICATION_ATTEMPTS:
+                        raise
+                    if settings.conflict_policy is ConflictPolicy.OVERWRITE:
+                        if output_path == plan.output_path:
+                            raise
+                        # Recheck the original path against the latest queue. The writer
+                        # that claimed our numbered fallback must never be overwritten.
+                        output_path = plan.output_path
+                        continue
                     if settings.conflict_policy is not ConflictPolicy.RENAME:
                         raise
                     new_path = plan_output(job, settings, self.outputs_dir).output_path

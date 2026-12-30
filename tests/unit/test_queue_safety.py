@@ -258,6 +258,116 @@ def test_retry_one_does_not_run_unselected_waiting_jobs(tmp_path: Path) -> None:
         assert not list(output.glob("*.tmp"))
 
 
+@pytest.mark.parametrize("automatic", [False, True])
+@pytest.mark.parametrize("race", [False, True])
+def test_retry_overwrite_preserves_a_newly_queued_input_at_the_skipped_path(
+    tmp_path: Path, automatic: bool, race: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caj2pdf_py.batch import engine as scheduler
+
+    output = tmp_path / "out"
+    output.mkdir()
+    source = tmp_path / "paper.pdf"
+    target = output / source.name
+    numbered = output / "paper (1).pdf"
+    original = _pdf(source)
+    other = _pdf(target, pages=2)
+    commit = scheduler.commit_temp_file
+
+    def publish(stage, destination, *, allow_overwrite):
+        if race and destination == numbered:
+            # Another writer claims the free name between planning and publication.
+            with destination.open("xb") as stream:
+                stream.write(b"another writer")
+        commit(stage, destination, allow_overwrite=allow_overwrite)
+
+    monkeypatch.setattr(scheduler, "commit_temp_file", publish)
+    settings = BatchSettings(output_mode=OutputMode.CUSTOM_DIR, output_dir=str(output))
+    with BatchEngine(tmp_path / "state", auto_inspect=automatic) as engine:
+        engine.update_settings(settings)
+        first = engine.enqueue_files([source])[0]
+        engine.start()
+        assert engine.wait_idle(10)
+        assert engine.get_job(first.id).status == JobStatus.SKIPPED
+
+        # The old output became an input while the queue was idle.
+        waiting = engine.enqueue_files([target])[0]
+        assert engine.wait_idle(10)
+        expected = JobStatus.QUEUED if automatic else JobStatus.PENDING
+        assert engine.get_job(waiting.id).status == expected
+        settings.conflict_policy = ConflictPolicy.OVERWRITE
+        engine.update_settings(settings)
+        assert engine.retry_job(first.id)
+        assert engine.wait_idle(10)
+
+        result = engine.get_job(first.id)
+        assert result.status == JobStatus.COMPLETED, result.error_message
+        if race:
+            assert numbered.read_bytes() == b"another writer"
+        assert Path(result.output_path) == (output / "paper (2).pdf" if race else numbered)
+        assert Path(result.output_path).read_bytes() == original
+        assert source.read_bytes() == original
+        assert target.read_bytes() == other
+        assert engine.get_job(waiting.id).status == expected
+        assert not (output / "paper.converted.pdf").exists()
+        assert not list(output.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("stop", ["busy", "cancel", "permission"])
+def test_protected_overwrite_stops_without_losing_files(
+    tmp_path: Path, stop: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from caj2pdf_py.batch import engine as scheduler
+
+    source = tmp_path / "paper.pdf"
+    target = tmp_path / "paper.converted.pdf"
+    original = _pdf(source)
+    other = _pdf(target, pages=2)
+    attempted: list[Path] = []
+    commit = scheduler.commit_temp_file
+    available = scheduler.next_available_path
+
+    def choose(base, *, avoid):
+        candidate = available(base, avoid=avoid)
+        if stop == "cancel" and attempted:
+            assert engine.cancel_job(first.id)
+        return candidate
+
+    def publish(stage, destination, *, allow_overwrite):
+        attempted.append(destination)
+        if stop == "permission":
+            raise PermissionError("write denied")
+        with destination.open("xb") as stream:
+            stream.write(b"occupied")
+        commit(stage, destination, allow_overwrite=allow_overwrite)
+
+    monkeypatch.setattr(scheduler, "next_available_path", choose)
+    monkeypatch.setattr(scheduler, "commit_temp_file", publish)
+    with BatchEngine(tmp_path / "state", auto_inspect=False) as engine:
+        first = engine.enqueue_files([source])[0]
+        engine.start()
+        assert engine.wait_idle(10)
+        assert engine.get_job(first.id).status == JobStatus.SKIPPED
+        waiting = engine.enqueue_files([target])[0]
+        engine.update_settings(BatchSettings(conflict_policy=ConflictPolicy.OVERWRITE))
+        assert engine.retry_job(first.id)
+        assert engine.wait_idle(10)
+
+        result = engine.get_job(first.id)
+        assert result.status == (JobStatus.CANCELLED if stop == "cancel" else JobStatus.FAILED)
+        assert len(attempted) == (scheduler._MAX_PUBLICATION_ATTEMPTS if stop == "busy" else 1)
+        if stop == "permission":
+            assert "write denied" in result.error_message
+            assert not attempted[0].exists()
+        else:
+            assert all(path.read_bytes() == b"occupied" for path in attempted)
+        assert engine.get_job(waiting.id).status == JobStatus.PENDING
+        assert source.read_bytes() == original
+        assert target.read_bytes() == other
+        assert result.temp_path is None
+        assert not list(tmp_path.glob("*.tmp"))
+
+
 def test_retry_cancelled_batch_preserves_pending_and_reset_state(tmp_path: Path) -> None:
     with BatchEngine(tmp_path / "state", auto_inspect=False) as engine:
         paths = [tmp_path / f"{n}.pdf" for n in range(4)]
