@@ -192,3 +192,45 @@ def test_mismatched_release_tag_fails_before_reading_files(
         VERIFY["main"]()
     assert error.value.code == 2
     assert "release tag must be v" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Release publisher runs on Ubuntu")
+def test_publish_gate_checks_exact_pair_and_manifest(tmp_path: Path) -> None:
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    after = workflow.split("working-directory: dist\n        run: |\n")[1]
+    gate = after.split("\n      - name:")[0]
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    portable = dist / f"caj2pdf-py-{VERSION}-win64-portable.zip"
+    setup = dist / f"caj2pdf-py-{VERSION}-win64-setup.exe"
+    manifest = dist / "SHA256SUMS.txt"
+    portable.write_bytes(b"zip fixture")
+    setup.write_bytes(b"installer fixture")
+    lines = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in (setup, portable)]
+    manifest.write_text("".join(lines), encoding="ascii")
+
+    def accepts(tag: str = f"v{VERSION}") -> bool:
+        return subprocess.run(
+            ["bash", "-c", gate],
+            env={"RUNNER_TEMP": str(tmp_path), "GITHUB_REF_NAME": tag},
+            cwd=dist,
+            timeout=10,
+        ).returncode == 0
+
+    assert accepts()
+    assert not accepts("v1.2.4")
+    assert not accepts("v1.2.3/extra")
+    extra = dist / ".unexpected"
+    extra.touch()
+    assert not accepts()
+    extra.unlink()
+    setup.write_bytes(b"corrupt")
+    assert not accepts()
+    setup.write_bytes(b"installer fixture")
+    portable.write_bytes(b"corrupt")
+    assert not accepts()
+    portable.write_bytes(b"zip fixture")
+    manifest.write_text(lines[0] * 2, encoding="ascii")
+    assert not accepts()
+    setup.unlink()
+    assert not accepts()

@@ -19,6 +19,20 @@
   - 可复用 Git 凭据中 `host=cnb.cool` 的密码作为 Bearer token。
   - 只在运行时通过 `git credential fill` 读取，**不要**把令牌写入文档、脚本、仓库文件或 shell 历史。
 
+### 构建环境与权限
+
+CI 和 Windows 打包使用 Python 3.11、uv 0.10.8 和 `uv.lock`。CI 同步依赖失败时等 5 秒后按同一锁文件重试一次。镜像仍不可用时检查日志和网络，禁止在检查过程中改写依赖版本。
+
+代码检出不保留 Git 凭据。常规 CI、Windows 构建及手动预检只申请读取仓库的权限。仅推送正式 `v主版本.次版本.修订号` 标签且构建验收成功后，独立的发布任务才申请写权限。它不检出源码，从同一工作流下载已经验收的构建产物，检查传输摘要、两个文件名及其 SHA-256，再将原文件和清单上传到 GitHub。重复发布不会覆盖已有附件。
+
+工作流按提交固定 Action。更新时对照各项目的 `action.yml` 核实 Node 运行时、输入及默认行为，核对发布标签指向的提交，再同时更新工作流和来源。当前使用的官方定义如下。
+
+- [actions/checkout v7.0.1](https://github.com/actions/checkout/blob/3d3c42e5aac5ba805825da76410c181273ba90b1/action.yml)
+- [astral-sh/setup-uv v10.4.2](https://github.com/astral-sh/setup-uv/blob/36300bab3f61b84e19f32b6bd26b7897f3c7e951/action.yml)
+- [actions/upload-artifact v7.0.2](https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/action.yml)
+- [actions/download-artifact v8.0.2](https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/action.yml)
+- [softprops/action-gh-release v3.1.1](https://github.com/softprops/action-gh-release/blob/4b16ca36ffa01f3b44351ceb81325d21f48602d5/action.yml)
+
 ## 2. 准备版本
 
 更新 `pyproject.toml` 中的 `version`，同步 `CHANGELOG.md`、`README.md`、`docs/USER_GUIDE.md`、本页及工作流发布正文中的版本和链接。便携包的 SHA256 只写入 Release 描述，不写进 README / USER_GUIDE，避免文档被打进便携包后出现自引用哈希。
