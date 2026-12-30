@@ -2,6 +2,14 @@
 
 All notable changes to `caj2pdf-py` are documented here.
 
+## [0.1.5] - 2026-12-30
+
+**Close all instances and back up your originals, results and portable `data` folder before upgrading.** In v0.1.4, converting `report-{format}.pdf` with Overwrite could replace a neighboring `report-PDF.pdf`. Use Rename on older versions. Upgrading cannot recover lost files.
+
+- Batch conversion preserves literal `{format}` and `{date}` in source names. Overwrite can still replace existing results of the same name.
+- Web batch downloads now attempt to remove their temporary ZIP on completion, error or cancellation. Check any leftover archives from older versions individually after closing the app.
+- The Windows installer now reports file and product versions.
+
 ## [0.1.4] - 2026-12-28
 
 **Upgrading from 0.1.3** — Close all running copies and back up your originals,

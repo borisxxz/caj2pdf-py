@@ -4,7 +4,15 @@
 
 项目已完成阶段 0–8 全部里程碑（`0.1.0`），详细进度见 `PROGRESS.md`，面向最终用户的简明使用说明见 `docs/USER_GUIDE.md`。
 
-## v0.1.4 批量重试与文件保护
+## v0.1.5 · 批处理文件名与下载保护
+
+**升级前请退出所有实例，备份原件、转换结果和便携版的整个 `data` 文件夹。** v0.1.4 可能将原文件名中的 `{format}` 或 `{date}` 再次展开。例如转换 `report-{format}.pdf` 时，选择「覆盖」可能替换同目录的 `report-PDF.pdf`。旧版请改用「自动重命名」。升级无法恢复已丢失的文件。
+
+- 批处理只展开命名规则中的占位符，保留原文件名中的花括号。选择「覆盖」仍可能替换同名旧结果。
+- 网页整批下载结束、中断或取消时，程序会尝试清理本次生成的临时 ZIP。旧版遗留的临时包请在退出程序后逐一核对。
+- Windows 安装器的文件版本与产品版本已补齐。
+
+### 从 v0.1.3 升级
 
 **从 v0.1.3 升级前，请退出所有实例，备份原件、结果和便携版的整个 `data` 文件夹。** 旧版单项重试可能启动其他等待任务，在「覆盖」模式下替换旧结果。清理或自动移除到期的网页任务时，旧版还可能删除任务目录中的其他文件。请把新版解压到新目录，确认需要保留的文件已另存后再处理旧队列。
 
@@ -25,16 +33,16 @@
 
 Windows 64 位用户可直接下载已内置运行环境的便携包，**无需安装 Python**：
 
-- [GitHub 下载页与 SHA256SUMS.txt](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.4)
+- [GitHub 下载页与 SHA256SUMS.txt](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.5)
 - [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)
-- [v0.1.4 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.4/caj2pdf-py-0.1.4-win64-portable.zip)
+- [v0.1.5 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.5/caj2pdf-py-0.1.5-win64-portable.zip)
 
 解压后双击 `caj2pdf-gui.exe` 即可使用，命令行使用 `caj2pdf-py.exe`。便携版数据保存在同级 `.\data` 目录。删除解压文件夹前请先备份需要保留的文件。
 
 下载后可在 PowerShell 中校验文件完整性：
 
 ```powershell
-Get-FileHash .\caj2pdf-py-0.1.4-win64-portable.zip -Algorithm SHA256
+Get-FileHash .\caj2pdf-py-0.1.5-win64-portable.zip -Algorithm SHA256
 ```
 
 将输出中的 `Hash` 与 CNB 发布说明或 GitHub 发布页的 `SHA256SUMS.txt` 中对应便携包的 SHA256 比较。程序未购买商业代码签名证书，Windows SmartScreen 可能提示“未知发布者”，请先核对哈希再决定是否运行。
@@ -62,7 +70,7 @@ Get-FileHash .\caj2pdf-py-0.1.4-win64-portable.zip -Algorithm SHA256
 - `--ttkn-response-file FILE`：从指定文件读取区分大小写的 32 位十六进制 ASCII TTKN 响应串，用于解密已测量的 TTKN 加密 PDF（不访问网络；拒绝 `-` 与空路径；响应内容不会出现在错误信息中；同步保护该文件不被 `--output` 覆盖）。
 - `-f, --force`：允许覆盖已存在的输出文件（默认拒绝覆盖，含悬空符号链接；即使指定 `--force` 也拒绝覆盖与输入、响应文件或已打开字体相同的文件）。
 
-当前版本为 `0.1.4`，已完成全部 0–8 阶段，支持以下文档格式。
+当前版本为 `0.1.5`，已完成全部 0–8 阶段，支持以下文档格式。
 - **CAJ（`CAJ\0`）文档**：页表与 308 字节 GB18030 目录严格校验、无头 PDF 片段流式扫描与经典 xref 重建、缺失 `/Pages` 树合成（无 `/MediaBox` 时对齐 CAJViewer 使用 Letter `[0 0 612 792]` 兜底）、全部已测量无损损坏修复（`epilogue`、`empty_form`、`orphan`、`catalog_recovery`、`pattern_matrix`、`source_path`、`stream_substitution`、`link_repair` 及跨行前缀/间接 `/Length` 重试），以及 `--allow-damaged` 空白页兜底。
 - **PDF 文档**：结构校验、纯净 PDF 逐字节原样复制、尾部 `WebFastLoad*` 元数据剥离、已测量重复 `/MediaBox` / `stream\r` / 孤立间隙 / 过期 `/Parent` / 目录链表 / 等价透明度资源 / 嵌套空 Form 增量修复，以及基于显式响应串的 **TTKN 加密 PDF** 流式解密。
 - **KDH 文档**：头部签名与版本校验、偏移 `254` 起 6 字节循环异或（`FZHMEI`）按需解码、有界 `startxref`/`%%EOF` 定位与完整 PDF 校验修复。

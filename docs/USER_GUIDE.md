@@ -26,30 +26,32 @@
 
 ### 1. 下载与校验
 
-前往 [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)，或直接下载 [v0.1.4 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.4/caj2pdf-py-0.1.4-win64-portable.zip)。
+前往 [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)，或直接下载 [v0.1.5 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.5/caj2pdf-py-0.1.5-win64-portable.zip)。
 
 在下载目录打开 PowerShell，执行：
 
 ```powershell
-Get-FileHash .\caj2pdf-py-0.1.4-win64-portable.zip -Algorithm SHA256
+Get-FileHash .\caj2pdf-py-0.1.5-win64-portable.zip -Algorithm SHA256
 ```
 
-比较输出的 `Hash` 与 CNB 发布说明中的 SHA256。也可从 [GitHub 发布页](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.4) 下载同一份便携包和 `SHA256SUMS.txt`，核对便携包对应的那一行。程序未使用商业代码签名证书。若 SmartScreen 提示“未知发布者”，请先完成校验，再决定是否运行。
+比较输出的 `Hash` 与 CNB 发布说明中的 SHA256。也可从 [GitHub 发布页](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.5) 下载同一份便携包和 `SHA256SUMS.txt`，核对便携包对应的那一行。程序未使用商业代码签名证书。若 SmartScreen 提示“未知发布者”，请先完成校验，再决定是否运行。
 
 > **v0.1.0 安装版用户请先备份。** 原版卸载程序会清理安装文件夹。若曾将论文、输出文件或其他个人文件放在其中，请先移到安装目录之外，再卸载或升级。便携版不使用卸载程序。v0.1.1 安装版改为只卸载程序文件，升级时旧版独有文件可能留在目录内。
 
 ### 2. 免安装便携版
 
+**从 v0.1.4 升级前，请备份原件、结果和 `data` 目录。** 旧版遇到文件名含 `{format}` 或 `{date}` 时请选择「自动重命名」。如网页整批下载曾中断，退出程序后请逐一核对输出目录中残留的临时 ZIP。v0.1.5 只清理本次生成的临时包。
+
 **从 v0.1.3 升级时，请先退出所有实例，将原件、结果及整个 `data` 文件夹备份到程序目录之外。** 旧版重试可能同时启动其他等待任务，清理网页任务或移除到期文件时还可能删除同目录的其他文件。升级无法找回已经删除或覆盖的内容。
 
-1. 将 `caj2pdf-py-0.1.4-win64-portable.zip` 解压到新的可写目录。保留旧文件夹，避免混用不同版本的启动器和运行库。
+1. 将 `caj2pdf-py-0.1.5-win64-portable.zip` 解压到新的可写目录。保留旧文件夹，避免混用不同版本的启动器和运行库。
 2. 目录内自带 `portable.flag` 标记文件：所有队列数据库、设置、上传与网页输出均保存在同级 `.\data` 文件夹内，不写入系统目录。
 3. 双击 `caj2pdf-gui.exe` 启动桌面窗口；命令行请使用 `caj2pdf-py.exe`。
 4. 不再使用时，先将原件和需要保留的结果备份到解压文件夹之外，再删除该文件夹。
 
-### 3. v0.1.4 的队列与字体检查
+### 3. v0.1.5 的队列与字体检查
 
-- 主窗口和浏览器标题会显示 v0.1.4。也可运行 `.\caj2pdf-py.exe --version`，或在任一 Windows 启动器上右键选择「属性 → 详细信息」核对版本。
+- 主窗口和浏览器标题会显示 v0.1.5。也可运行 `.\caj2pdf-py.exe --version`，或在任一 Windows 启动器上右键选择「属性 → 详细信息」核对版本。
 - 单项「重试」会重新读取所选文档。若文件曾缺失，先恢复到原路径再重试。「开始」和「继续」会处理整个等待队列。
 - 「设置 → 检查路径」可检查字体路径和必要文件。文件内容在实际转换时校验。更正后先保存设置，再选中原任务重试。
 - 清理网页任务只处理该任务的上传副本和已完成的输出。程序会保留同一队列登记的其他输入、跳过的已有结果和目录中的其他文件。程序无法识别独立数据目录中其他队列的输入，请分别备份。
@@ -69,7 +71,7 @@ Get-FileHash .\caj2pdf-py-0.1.4-win64-portable.zip -Algorithm SHA256
 
 从 v0.1.3 起，同一次选择的文件会一起登记，程序在写入前再次检查同一队列的输入路径。其他队列和独立命令行任务不共享这项保护，命令行 `--force` 的行为不变。
 
-**原文件名含 `{format}` 或 `{date}` 时请留意版本。** v0.1.4 在转换 `report-{format}.pdf` 时可能把文件名改成 `report-PDF.pdf`，请先备份并避免使用「覆盖」。待发布源码会保留文件名中的花括号，仅展开命名规则内的占位符。使用默认模板在原目录转换上例时，结果为 `report-{format}.converted.pdf`。
+**原文件名含 `{format}` 或 `{date}` 时请留意版本。** v0.1.4 在转换 `report-{format}.pdf` 时可能把文件名改成 `report-PDF.pdf`，请先备份并避免使用「覆盖」。v0.1.5 会保留文件名中的花括号，仅展开命名规则内的占位符。使用默认模板在原目录转换上例时，结果为 `report-{format}.converted.pdf`。
 
 「覆盖」会替换普通的旧输出，但会保护仍在队列中的输入原件。例如将同一目录的 `论文.hn` 和 `论文.pdf` 一起加入队列，转换前者时会另存为 `论文 (1).pdf`，若编号已被占用则继续递增。转换中途加入或已完成但仍留在队列中的文件同样受保护。移出队列后，该路径不再享有这项保护。
 

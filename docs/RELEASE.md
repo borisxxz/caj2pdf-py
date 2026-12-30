@@ -4,7 +4,7 @@
 
 - 仓库：https://cnb.cool/boris007/caj2pdf-py
 - Release 列表：https://cnb.cool/boris007/caj2pdf-py/-/releases
-- 当前 Release：https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.1.4
+- 当前 Release：https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.1.5
 - CNB OpenAPI 规范：https://api.cnb.cool/swagger.json
 
 > **重要**：仓库中的 `.github/workflows/release.yml` 是 GitHub Actions 语法，在 cnb.cool 上不会运行。GitHub 发布成功后按第 5–8 节镜像和回读核验。两站同一标签必须指向同一提交。
@@ -134,10 +134,12 @@ test -n "$TOKEN" || { echo '未找到 CNB 凭据' >&2; exit 1; }
 RELEASE_BODY="$(cat <<EOF
 caj2pdf-py $VERSION — Windows 便携版（无需安装 Python）
 
-## v0.1.4 批量转换与文件保护
-升级前请退出所有实例，备份原件、结果和整个 data 文件夹。v0.1.3 的单项重试可能同时启动其他等待任务，在「覆盖」模式下替换旧结果。清理网页任务也可能删除同目录的其他文件。升级无法恢复已丢失的文件。
+## v0.1.5 · 批处理文件名与下载保护
 
-单项重试会重新检查所选文档。清理网页任务会保留同目录的其他文件及同一队列登记的其他输入。两个实例不能同时接管同一队列。迁移后请核对原路径。要保留每份结果，请选择「自动重命名」。
+**升级前请退出所有实例，备份原件、转换结果和便携版的整个 data 文件夹。** v0.1.4 可能将原文件名中的 {format} 或 {date} 再次展开。例如转换 report-{format}.pdf 时，选择「覆盖」可能替换同目录的 report-PDF.pdf。旧版请改用「自动重命名」。升级无法恢复已丢失的文件。
+
+- 批处理只展开命名规则中的占位符，保留原文件名中的花括号。选择「覆盖」仍可能替换同名旧结果。
+- 网页整批下载结束、中断或取消时，程序会尝试清理本次生成的临时 ZIP。旧版遗留的临时包请在退出程序后逐一核对。
 
 ## 下载
 - $PORTABLE_NAME
@@ -149,10 +151,12 @@ caj2pdf-py $VERSION — Windows 便携版（无需安装 Python）
 
 窗口标题、命令行 --version 和启动器属性都能查看版本。数据保存在同级 .\data 目录。请在删除解压文件夹前备份所需文件。
 
-## v0.1.4 Batch conversion and file protection
-Close all instances and back up your originals, results and portable data folder. In v0.1.3, retrying one job could start unrelated jobs and overwrite results. Web cleanup could delete other files in the same folder. Upgrading cannot recover lost files.
+## v0.1.5 · Batch filenames and download cleanup
 
-Retry rechecks the selected document. Cleanup preserves sibling files and other inputs registered in this queue. Only one instance can run a queue. Check paths after moving a queue. Choose Rename to keep every result.
+**Close all instances and back up your originals, results and portable data folder before upgrading.** In v0.1.4, converting report-{format}.pdf with Overwrite could replace a neighboring report-PDF.pdf. Use Rename on older versions. Upgrading cannot recover lost files.
+
+- Batch conversion preserves literal {format} and {date} in source names. Overwrite can still replace existing results of the same name.
+- Web batch downloads now attempt to remove their temporary ZIP on completion, error or cancellation. Check any leftover archives from older versions individually after closing the app.
 
 Verify the ZIP against the digest below, extract it to a new directory and open caj2pdf-gui.exe. Check the version in the title or launcher properties. For native text pages, check the font path in Settings, save and retry. Fonts are not bundled.
 
