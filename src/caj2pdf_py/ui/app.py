@@ -28,44 +28,11 @@ from ..fonts import font_source_issue
 from ..version import app_version
 from .delivery import DesktopResultDelivery, WebResultDelivery
 from .intake import DesktopFileIntake, IntakeResult, WebFileIntake
+from .styles import WORKSPACE_CSS
 
 _VERSION = app_version()
+
 _APP_TITLE = f"知网文档转换 v{_VERSION}" if _VERSION != "unknown" else "知网文档转换（未知版本）"
-
-_CUSTOM_CSS = """
-<style>
-  :root {
-    --caj-font: "Segoe UI Variable Text", "Microsoft YaHei UI", "PingFang SC",
-      system-ui, sans-serif;
-  }
-  body {
-    font-family: var(--caj-font);
-    font-variant-numeric: tabular-nums;
-  }
-  .nicegui-content {
-    padding: 0;
-  }
-  .caj-task-list .q-scrollarea__content {
-    width: 100%;
-    padding: 0;
-  }
-  .caj-tabular {
-    font-variant-numeric: tabular-nums;
-  }
-  .caj-row-selected {
-    background-color: rgba(29, 78, 216, 0.09) !important;
-    border-left: 3px solid #1d4ed8 !important;
-  }
-  .body--dark .caj-row-selected {
-    background-color: rgba(96, 165, 250, 0.16) !important;
-    border-left: 3px solid #60a5fa !important;
-  }
-  .caj-upload-compact .q-uploader__header {
-    padding: 8px 12px;
-  }
-</style>
-"""
-
 
 def _format_bytes(size: int) -> str:
     if size < 1024:
@@ -228,7 +195,7 @@ def register_ui(
 
     @ui.page("/login")
     def login_page() -> None:
-        ui.add_head_html(_CUSTOM_CSS)
+        ui.add_head_html(WORKSPACE_CSS)
         dark = ui.dark_mode()
         _apply_theme(dark, engine.get_settings().theme)
         if _is_authenticated(engine, browser_mode=browser_mode):
@@ -242,6 +209,7 @@ def register_ui(
                 "w-full max-w-sm p-6 rounded-xl shadow-sm border "
                 "border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
             ):
+                ui.icon("lock", size="22px").classes("caj-mark")
                 ui.label(_APP_TITLE).classes(
                     "text-xl font-semibold text-slate-900 dark:text-white"
                 )
@@ -257,7 +225,7 @@ def register_ui(
                 def submit_login() -> None:
                     expected = engine.get_settings().access_password
                     candidate = str(pwd_input.value or "")
-                    if hmac.compare_digest(candidate, expected):
+                    if hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8")):
                         app.storage.user["auth_token"] = _password_token(expected)
                         ui.navigate.to("/")
                     else:
@@ -272,7 +240,7 @@ def register_ui(
 
     @ui.page("/")
     def index_page() -> None:
-        ui.add_head_html(_CUSTOM_CSS)
+        ui.add_head_html(WORKSPACE_CSS)
         settings = engine.get_settings()
         dark = ui.dark_mode()
         _apply_theme(dark, settings.theme)
@@ -606,7 +574,7 @@ def register_ui(
             stats = engine.stats()
             running = engine.is_running
             paused = engine.is_paused
-            with ui.row().classes("items-center gap-2 flex-wrap"):
+            with ui.row().classes("caj-controls items-center gap-2 flex-wrap"):
                 if paused:
                     ui.badge("已暂停", color="amber").classes("px-2 py-1")
                 elif running or stats.active > 0:
@@ -668,7 +636,7 @@ def register_ui(
                 state.filter_bucket = key
                 refresh_all()
 
-            with ui.column().classes("w-full gap-1.5"):
+            with ui.column().classes("caj-buckets w-full gap-1.5"):
                 ui.label("队列概览").classes(
                     "text-xs font-semibold uppercase tracking-wider "
                     "text-slate-400 dark:text-slate-500 px-2 mb-1"
@@ -686,7 +654,9 @@ def register_ui(
                             "text-slate-700 dark:text-slate-300"
                         )
                     )
-                    with ui.row().classes(card_cls).on(
+                    with ui.element("button").props(
+                        f'type=button aria-pressed="{str(selected).lower()}"'
+                    ).classes(card_cls).on(
                         "click", lambda _, k=key: select_bucket(k)
                     ):
                         with ui.row().classes("items-center gap-2"):
@@ -753,9 +723,7 @@ def register_ui(
                 with ui.column().classes(
                     "w-full flex-1 items-center justify-center py-16 px-6 text-center gap-3"
                 ):
-                    ui.icon("library_books", size="48px").classes(
-                        "text-slate-300 dark:text-slate-700"
-                    )
+                    ui.icon("library_books", size="36px").classes("caj-mark")
                     ui.label("队列为空").classes(
                         "text-base font-medium text-slate-700 dark:text-slate-300"
                     )
@@ -784,7 +752,7 @@ def register_ui(
 
             # Table header
             with ui.row().classes(
-                "w-full px-4 py-2 text-xs font-semibold text-slate-500 dark:text-slate-400 "
+                "caj-grid caj-legend w-full px-4 py-2 text-xs font-semibold "
                 "border-b border-slate-200 dark:border-slate-800 items-center no-wrap"
             ):
                 ui.label("文件名").classes("flex-1 min-w-0")
@@ -805,14 +773,16 @@ def register_ui(
                     for job in filtered:
                         is_sel = job.id == state.selected_job_id
                         row_cls = (
-                            "w-full px-4 py-2.5 items-center no-wrap cursor-pointer "
+                            "caj-grid caj-doc w-full px-4 py-2.5 items-center cursor-pointer "
                             "transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/50 "
                             + ("caj-row-selected" if is_sel else "")
                         )
                         with ui.row().classes(row_cls).on(
                             "click", lambda _, jid=job.id: select_row(jid)
                         ):
-                            with ui.column().classes("flex-1 min-w-0 gap-0.5 pr-2"):
+                            with ui.element("button").props(
+                                f'type=button aria-pressed="{str(is_sel).lower()}"'
+                            ).classes("min-w-0 text-left"):
                                 ui.label(job.source_name).classes(
                                     "text-sm font-medium text-slate-800 "
                                     "dark:text-slate-100 truncate w-full"
@@ -852,7 +822,10 @@ def register_ui(
                                                 j, allowed_root=engine.outputs_dir
                                             )
                                         ),
-                                    ).props("flat round dense size=sm color=primary").on(
+                                    ).props(
+                                        'flat round dense size=sm color=primary '
+                                        'aria-label="下载 PDF"'
+                                    ).on(
                                         "click.stop", lambda _: None
                                     ).tooltip("下载 PDF")
 
@@ -868,13 +841,13 @@ def register_ui(
                     "w-full h-full items-center justify-center p-6 text-center"
                 ):
                     ui.icon("touch_app", size="36px").classes("text-slate-300 dark:text-slate-700")
-                    ui.label("在左侧列表中选择一份文档查看详情与日志").classes(
+                    ui.label("选择一份文档查看详情与日志").classes(
                         "text-xs text-slate-400 mt-2"
                     )
                 return
 
             logs = engine.list_logs(job.id)
-            with ui.column().classes("w-full h-full p-4 gap-3 overflow-y-auto"):
+            with ui.column().classes("w-full flex-1 min-h-0 p-4 gap-3 overflow-y-auto"):
                 with ui.row().classes("w-full items-start justify-between gap-2 no-wrap"):
                     ui.label(job.source_name).classes(
                         "text-sm font-semibold text-slate-900 dark:text-white break-all flex-1"
@@ -1022,7 +995,7 @@ def register_ui(
         @ui.refreshable
         def render_footer() -> None:
             stats: QueueStats = engine.stats()
-            with ui.row().classes("w-full items-center gap-4 no-wrap"):
+            with ui.row().classes("caj-progress w-full items-center gap-4 no-wrap"):
                 ui.label(f"总进度 {stats.finished} / {stats.total}").classes(
                     "text-xs font-semibold text-slate-700 dark:text-slate-200 shrink-0 caj-tabular"
                 )
@@ -1032,7 +1005,7 @@ def register_ui(
                 ).props("rounded size=8px").classes("flex-1")
                 ui.label(
                     f"完成 {stats.completed} · 跳过 {stats.skipped} · "
-                    f"暂不支持 {stats.unsupported} · 失败 {stats.failed}"
+                    f"暂不支持 {stats.unsupported} · 失败 {stats.failed} · 取消 {stats.cancelled}"
                 ).classes("text-xs text-slate-500 dark:text-slate-400 shrink-0 caj-tabular")
 
         def refresh_all() -> None:
@@ -1044,42 +1017,43 @@ def register_ui(
 
         # --- Page skeleton (matches HANDOVER.md section 9 three-column layout) ---
         with ui.column().classes(
-            "w-full h-screen overflow-hidden gap-0 bg-slate-50 dark:bg-slate-950"
+            "caj-shell w-full h-screen overflow-hidden gap-0 bg-slate-50 dark:bg-slate-950"
         ):
             # Top bar
             with ui.row().classes(
-                "w-full px-5 py-3 bg-white dark:bg-slate-900 border-b "
+                "caj-top w-full px-5 py-3 border-b "
                 "border-slate-200 dark:border-slate-800 items-center justify-between gap-4"
             ):
                 with ui.row().classes("items-center gap-2.5"):
-                    ui.icon("picture_as_pdf", size="26px").classes(
-                        "text-blue-600 dark:text-blue-400"
-                    )
+                    ui.icon("picture_as_pdf", size="23px").classes("caj-mark")
                     ui.label(_APP_TITLE).classes(
                         "text-lg font-semibold tracking-tight text-slate-900 dark:text-white"
                     )
                 render_header_controls()
 
             # Three-column body
-            with ui.row().classes("w-full flex-1 min-h-0 gap-0 no-wrap"):
+            with ui.row().classes("caj-workspace w-full flex-1 min-h-0 gap-0 no-wrap"):
                 # Left sidebar
                 with ui.column().classes(
-                    "w-56 shrink-0 h-full p-3 bg-white dark:bg-slate-900/60 "
+                    "caj-side w-56 shrink-0 h-full p-3 "
                     "border-r border-slate-200 dark:border-slate-800 overflow-y-auto"
                 ):
                     render_sidebar()
 
                 # Center file table
                 with ui.column().classes(
-                    "flex-1 min-w-0 h-full bg-white dark:bg-slate-950 gap-0 flex flex-col"
+                    "caj-queue flex-1 min-w-0 h-full gap-0 flex flex-col"
                 ):
                     with ui.row().classes(
                         "w-full px-4 py-2 border-b border-slate-200 dark:border-slate-800 "
                         "items-center gap-2 bg-slate-50/60 dark:bg-slate-900/40"
                     ):
+                        ui.label("转换队列").classes("caj-heading")
                         search_box = ui.input(
                             placeholder="筛选文件名、格式或状态..."
-                        ).props("dense borderless clearable").classes("flex-1 text-sm")
+                        ).props('dense outlined clearable aria-label="筛选队列"').classes(
+                            "flex-1 min-w-0 text-sm"
+                        )
                         with search_box.add_slot("prepend"):
                             ui.icon("search", size="18px").classes("text-slate-400")
 
@@ -1093,14 +1067,17 @@ def register_ui(
 
                 # Right detail panel
                 with ui.column().classes(
-                    "w-80 shrink-0 h-full bg-white dark:bg-slate-900/60 "
+                    "caj-detail w-80 shrink-0 h-full "
                     "border-l border-slate-200 dark:border-slate-800"
                 ):
+                    with ui.row().classes("caj-heading items-center gap-2 w-full"):
+                        ui.icon("article", size="20px")
+                        ui.label("文档详情")
                     render_detail_panel()
 
             # Bottom progress footer
             with ui.row().classes(
-                "w-full px-5 py-2.5 bg-white dark:bg-slate-900 border-t "
+                "caj-footer w-full px-5 py-2.5 border-t "
                 "border-slate-200 dark:border-slate-800"
             ):
                 render_footer()

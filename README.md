@@ -56,11 +56,25 @@ Get-FileHash .\caj2pdf-py-0.1.5-win64-portable.zip -Algorithm SHA256
 
 **文字页转换失败时**，打开「设置」检查字体目录。留空会在需要时依次探测 `CAJ2PDF_FONT_DIRS` 与本机 CAJViewer。手动选择的目录优先，如已迁移机器，请清空旧路径再重试。图像页和普通 PDF 无需配置字体。
 
+## 开发分支新增功能（不含在已发布的 0.1.5 中）
+
+对照上游 Rust `v0.8.1` 和默认分支 `5d5b3e4`，复用 Python 的目录解析及 PDF 增量写入器。保留桌面和网页批处理、历史记录、重试、外置字体及无网络转换。没有捆绑原仓字体，也没有移植 Node.js、WASM 等独立发行物。
+
+```powershell
+uv run python -m caj2pdf_py 论文.caj
+uv run python -m caj2pdf_py add-bookmarks 原稿.caj 无书签.pdf -o 带目录.pdf
+```
+
+- 省略 `convert` 时默认在输入旁生成同名 `.pdf`，输入为 PDF 时请另指定输出路径。显式 `convert` 仍要求 `-o`。支持 `-o文件名`、`-o=文件名`、`-q` / `--quiet` 和 `--no-bundled-fonts`。本项目本就默认静默且不含字体，仍会报告警告与错误。
+- 补书签时，请确认 CAJ 和目标 PDF 页序一致。缺少书签、已有目录或引用页超出范围时拒绝写出。两个输入中至多一个可用 `-` 从标准输入读取。
+- 两个命令均可用 `-o -` 输出到二进制管道，先在临时目录暂存完整 PDF。请用能无损传输字节的管道，勿将输出重定向到原件，外壳可能在程序启动前截断文件。日常建议使用 `-o 输出.pdf`，默认即便有其他进程同时创建目标也不会覆盖。
+- 窄屏下队列和详情纵向排列，点击或用键盘选择文件以查看完整信息。筛选条件与文件名都可用 Tab 定位，按 Enter 或空格选择。
+
 ## 转换文档（convert 命令）
 
 `uv run python -m caj2pdf_py convert INPUT -o OUTPUT [--fonts PATH] [--font-<role> FILE[#N]] [--font-embedding subset|full] [--no-system-fonts] [--no-bookmarks] [--allow-damaged] [--ttkn-response-file FILE] [-f|--force]` 将受支持的文档流式转换为 PDF（`INPUT` 为 `-` 时从标准输入读取）。
 
-- `-o, --output FILE`：目标 PDF 路径（先写入同目录 `.caj2pdf.tmp` 临时文件，`fsync` 并复检同文件保护后原子重命名）。
+- `-o, --output FILE`：目标 PDF 路径（先写入同目录 `.caj2pdf.tmp` 临时文件，`fsync` 并复检同文件保护后原子提交）。
 - `--fonts, --font-dir PATH`：为 C8/HN-B 原生文字页指定外部字体目录（支持 CAJViewer `Resource\cajfonts` 目录或 `cjk.*`/`latin.*` 角色目录）或已校验的外置 `caj2pdf-fonts-v1.bin` 包；若未指定且未开启 `--no-system-fonts`，会自动探测 `CAJ2PDF_FONT_DIRS` 环境变量与本机已安装的完整 CAJViewer `Resource\cajfonts` 目录。所有已打开字体文件同样受防覆盖保护（即使指定 `--force`）。
 - `--font-<role> FILE[#N]`：单独指定 11 个字体角色（`cjk`、`latin`、`alternate-latin`、`decoration`、`symbols`、`latin-state3`、`latin-state28`、`latin-state31`、`cjk-sans`、`cjk-kai`、`cjk-system`），支持 `FILE#N` 集合面索引语法（若存在同名含 `#数字` 的字面文件则优先直接打开）。
 - `--font-embedding subset|full`：字体嵌入模式；命令行与批处理默认 `subset`（纯 Python 子集化，单篇约 300 KB），指定 `full` 可完整嵌入 TrueType 字体程序（TTC 自动重打包并剔除 `DSIG`）。另支持 `--font-glyph ROLE:CHAR=GLYPH`、`--decoration-char`、`--decoration-glyph`、`--decoration-font-identity`、`--symbol-glyph`、`--symbol-font-identity` 高级映射选项。

@@ -118,15 +118,10 @@ def test_parse_accepts_the_documented_forms() -> None:
             ["--version=x"],
             "unexpected value 'x' for '--version' found; no more were expected",
         ),
-        (
-            ["-q", "inspect", "a"],
-            "only the convert, inspect, gui and web commands are available in this build",
-        ),
-        (
-            ["a.caj"],
-            "only the convert, inspect, gui and web commands are available in this build",
-        ),
-        ([], "only the convert, inspect, gui and web commands are available in this build"),
+        (["-q", "inspect", "a"], "unexpected argument 'a'"),
+        (["a.caj", "-oa", "-ob"], "option '--output' was given more than once"),
+        (["a.pdf"], "specify a distinct PDF output with -o"),
+        ([], "expected INPUT or a command: convert, add-bookmarks, inspect, gui or web"),
         (["web", "--port", "abc"], "invalid port 'abc'"),
         (["web", "--port", "70000"], "port '70000' out of range 1..65535"),
         (["web", "--host"], "a value is required for '--host' but none was supplied"),
@@ -786,3 +781,100 @@ def test_convert_command_end_to_end_and_overwrite_guards(
     assert "cannot convert" in capsys.readouterr().err
     assert not bad_out.exists()
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def _binary_main(args, *, stdout, stdin=None):
+    from caj2pdf_py.core.iosrc import NEVER_CANCEL
+
+    return run(parse(args), stdin, stdout, io.BytesIO(), NEVER_CANCEL)
+
+
+def test_implicit_and_binary_output(tmp_path: Path) -> None:
+    from pypdf import PdfWriter
+
+    assert parse(["a.caj"]) == parse(["convert", "a.caj", "-o", "a.pdf"])
+    assert parse(["-q", "a.caj", "-ox.pdf"]) == parse(["a.caj", "-o=x.pdf", "--quiet"])
+    buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.write(buf)
+    original = write(tmp_path, "source.pdf", buf.getvalue())
+    dest = io.BytesIO()
+    assert _binary_main([str(original), "-o-"], stdout=dest) == EXIT_SUCCESS
+    assert dest.getvalue() == original.read_bytes()
+    with original.open("r+b") as out:
+        assert _binary_main([str(original), "-o-"], stdout=out) == EXIT_FAILURE
+    assert original.read_bytes() == buf.getvalue()
+    broken = write(tmp_path, "broken", b"bad")
+    assert _binary_main([str(broken), "-o-"], stdout=dest) == EXIT_FAILURE
+    with original.open("rb") as stream:
+        args = ["-", "-o", str(original), "--force"]
+        assert _binary_main(args, stdin=stream, stdout=io.BytesIO()) == EXIT_FAILURE
+    assert original.read_bytes() == buf.getvalue()
+    assert dest.getvalue() == original.read_bytes()
+
+
+def test_add_bookmarks_and_atomic_publication(tmp_path: Path, monkeypatch) -> None:
+    from pypdf import PdfReader, PdfWriter
+    from test_caj_convert import _build_caj
+
+    from caj2pdf_py import cli
+
+    buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.write(buf)
+    pdf = write(tmp_path, "source.pdf", buf.getvalue())
+    raw = _build_caj([(1, b"page")], [("章节", 1, 1)])
+    caj = write(tmp_path, "source.caj", raw)
+    output = tmp_path / "result.pdf"
+    args = ["add-bookmarks", str(caj), str(pdf), "-o"]
+    for path in (pdf, caj):
+        assert main([*args, str(path), "--force"]) == EXIT_FAILURE
+    assert pdf.read_bytes() == buf.getvalue() and caj.read_bytes() == raw
+    assert main([*args, str(output)]) == EXIT_SUCCESS
+    reader = PdfReader(io.BytesIO(output.read_bytes()))
+    assert reader.outline[0].title == "章节"
+    assert reader.get_destination_page_number(reader.outline[0]) == 0
+    assert _binary_main([*args[:2], str(output), "-o", "-"], stdout=io.BytesIO()) == EXIT_FAILURE
+    contender = tmp_path / "new.pdf"
+    commit = cli.commit_temp_file
+
+    def race(stage, target, *, allow_overwrite):
+        target.write_bytes(b"another writer")
+        commit(stage, target, allow_overwrite=allow_overwrite)
+
+    monkeypatch.setattr(cli, "commit_temp_file", race)
+    assert main([*args, str(contender)]) == EXIT_FAILURE
+    assert contender.read_bytes() == b"another writer"
+    assert not list(tmp_path.glob("*.caj2pdf.tmp"))
+
+
+def test_add_bookmarks_standard_streams_and_bad_page(tmp_path: Path) -> None:
+    from pypdf import PdfReader, PdfWriter
+    from test_caj_convert import _build_caj
+
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    pdf = tmp_path / "one.pdf"
+    writer.write(str(pdf))
+    args = ["add-bookmarks", "-", str(pdf), "-o", "-"]
+    dest = io.BytesIO()
+    rows = [(1, b"p1"), (2, b"p2")]
+    for outline in ([], [("overflow", 2, 1)]):
+        source = io.BytesIO(_build_caj(rows, outline))
+        assert _binary_main(args, stdin=source, stdout=dest) == EXIT_FAILURE
+        assert dest.getvalue() == b""
+    source = io.BytesIO(_build_caj(rows[:1], [("chapter", 1, 1)]))
+    assert _binary_main(args, stdin=source, stdout=dest) == EXIT_SUCCESS
+    assert PdfReader(dest).outline[0].title == "chapter"
+    with pytest.raises(UsageError):
+        parse(["add-bookmarks", "-", "-", "-o", "-"])
+
+    class Terminal(io.BytesIO):
+        def isatty(self) -> bool:
+            return True
+
+    terminal = Terminal()
+    assert _binary_main([str(pdf), "-o-"], stdout=terminal) == EXIT_FAILURE
+    assert not terminal.getvalue()

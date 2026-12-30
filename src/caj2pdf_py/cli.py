@@ -1,4 +1,4 @@
-"""The command line of this build: `convert`, `inspect`, `gui`, and `web`.
+"""The command line of this build: `convert`, `add-bookmarks`, `inspect`, `gui`, and `web`.
 
 Ports the argument rules, input opening, diagnostics, warning flow, and
 cooperative cancellation of `caj2pdf-rust` (`crates/caj2pdf-cli/src/`, MIT
@@ -20,16 +20,18 @@ from __future__ import annotations
 import io
 import os
 import signal
+import stat
 import sys
 import tempfile
 import threading
-import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, cast
 
 from .batch.models import resolve_font_dir
+from .batch.naming import commit_temp_file, remove_temp_file
 from .batch.store import QueueInUseError
 from .core.convert import (
     FONTS_REQUIRE_HNC8,
@@ -47,15 +49,17 @@ from .core.inspect import (
     InspectOptions,
     Pages,
     PageVisitor,
+    index_pdf,
     inspect,
     inspect_pages,
+    read_outline,
     write_json,
     write_text,
     write_warnings,
 )
 from .core.iosrc import ByteSink, Cancellation, FileSource
 from .core.limits import Limits
-from .core.pdf import FontEmbedding, TtknResponse
+from .core.pdf import FontEmbedding, PdfOutlineAppender, TtknResponse
 from .fonts import (
     FONT_ROLE_NAMES,
     CliFontSpec,
@@ -74,6 +78,7 @@ __all__ = [
     "EXIT_PARTIAL",
     "EXIT_SUCCESS",
     "EXIT_USAGE",
+    "AddBookmarksCommand",
     "ConvertCommand",
     "GuiCommand",
     "Help",
@@ -104,6 +109,8 @@ TOP_USAGE = (
     "usage: caj2pdf convert INPUT -o OUTPUT [--no-bookmarks] [--allow-damaged]"
     " [-f|--force] [--fonts DIR] [--font-embedding subset|full]"
     " [--ttkn-response-file FILE]\n"
+    "       caj2pdf INPUT [-o OUTPUT] [OPTIONS]\n"
+    "       caj2pdf add-bookmarks SOURCE_CAJ INPUT_PDF -o OUTPUT_PDF [--force]\n"
     "       caj2pdf inspect INPUT [--json] [--bookmarks] [--pages]\n"
     "       caj2pdf gui [--data-dir DIR]\n"
     "       caj2pdf web [--host HOST] [--port PORT] [--no-open] [--data-dir DIR] [--password PWD]"
@@ -128,7 +135,9 @@ Arguments:
   INPUT   Source document (- for standard input)
 
 Options:
-  -o, --output FILE                        Output PDF path
+  -o, --output FILE                        Output PDF path (- for binary stdout)
+  -q, --quiet                              Suppress progress (already quiet by default)
+      --no-bundled-fonts                   Compatibility flag (always external fonts)
       --no-bookmarks                       Omit document bookmarks
       --allow-damaged                      Replace damaged CAJ pages with blanks; exit 3 if any
       --ttkn-response-file FILE            Read case-sensitive 32-hex TTKN response from FILE
@@ -230,6 +239,14 @@ class ConvertCommand:
 
 
 @dataclass(frozen=True)
+class AddBookmarksCommand:
+    source: str
+    pdf: str
+    output: str
+    force: bool = False
+
+
+@dataclass(frozen=True)
 class GuiCommand:
     """`caj2pdf gui [--data-dir DIR]`."""
 
@@ -259,13 +276,15 @@ class Version:
     """The version line; exit status 0."""
 
 
-Command = InspectCommand | ConvertCommand | GuiCommand | WebCommand | Help | Version
+Command = (
+    InspectCommand | ConvertCommand | AddBookmarksCommand | GuiCommand | WebCommand | Help | Version
+)
 
 _FLAGS = ("--json", "--bookmarks", "--pages")
 """The inspect flags, each repeatable so that the last one wins (command.rs:236-247)."""
 
 _SUBCOMMAND_REFUSAL = (
-    "only the convert, inspect, gui and web commands are available in this build"
+    "expected INPUT or a command: convert, add-bookmarks, inspect, gui or web"
 )
 
 
@@ -288,10 +307,57 @@ def parse(args: Sequence[str]) -> Command:
         return _parse_gui(args[1:])
     if args[0] == "web":
         return _parse_web(args[1:])
-    raise UsageError(_SUBCOMMAND_REFUSAL)
+    if args[0] == "add-bookmarks":
+        return _parse_add_bookmarks(args[1:])
+    return _parse_convert(args, implicit=True)
 
 
-def _parse_convert(args: Sequence[str]) -> Command:
+def _output_option(tokens: Sequence[str], index: int, previous: str | None) -> tuple[str, int]:
+    if previous is not None:
+        raise UsageError("option '--output' was given more than once")
+    name, assigned, value = tokens[index].partition("=")
+    if name.startswith("-o") and name != "-o":
+        return tokens[index][2:], index + 1
+    path, index = _consume_option_value(tokens, index, name, assigned, value)
+    if not path:
+        raise UsageError("empty path argument")
+    return path, index
+
+
+def _parse_add_bookmarks(args: Sequence[str]) -> Command:
+    paths: list[str] = []
+    output = None
+    positional = force = False
+    index = 0
+    while index < len(args):
+        token = args[index]
+        if not positional and token.startswith("-") and token != "-":
+            if token == "--":
+                positional = True
+            elif token in ("--help", "-h"):
+                return Help(
+                    "Copy a CAJ outline to a PDF without existing bookmarks.\n"
+                    "Usage: caj2pdf add-bookmarks SOURCE_CAJ INPUT_PDF -o OUTPUT_PDF [--force]\n"
+                    "Use - for one input or for binary standard output.\n"
+                )
+            elif token in ("-f", "--force"):
+                force = True
+            elif token.startswith("-o") or token.partition("=")[0] == "--output":
+                output, index = _output_option(args, index, output)
+                continue
+            else:
+                raise UsageError(f"unrecognized option '{token}'")
+        elif not token:
+            raise UsageError("empty path argument")
+        else:
+            paths.append(token)
+        index += 1
+    if len(paths) != 2 or paths == ["-", "-"] or output is None:
+        raise UsageError("expected SOURCE_CAJ INPUT_PDF -o OUTPUT_PDF (at most one stdin)")
+    return AddBookmarksCommand(paths[0], paths[1], output, force)
+
+
+def _parse_convert(args: Sequence[str], *, implicit: bool = False) -> Command:
     source: str | None = None
     output: str | None = None
     bookmarks = True
@@ -324,10 +390,13 @@ def _parse_convert(args: Sequence[str]) -> Command:
             if name in ("-V", "--version"):
                 _refuse_attached_value(name, assigned, value)
                 return Version()
-            if name in ("-o", "--output"):
-                output, index = _consume_option_value(args, index, name, assigned, value)
-                if not output:
-                    raise UsageError("empty path argument")
+            if name.startswith("-o") or name == "--output":
+                output, index = _output_option(args, index, output)
+                continue
+            if name in ("-q", "--quiet", "--no-bundled-fonts"):
+                # Python uses external fonts and produces no interactive progress by default.
+                _refuse_attached_value(name, assigned, value)
+                index += 1
                 continue
             if name == "--no-bookmarks":
                 _refuse_attached_value(name, assigned, value)
@@ -432,7 +501,14 @@ def _parse_convert(args: Sequence[str]) -> Command:
     if not source:
         raise UsageError("empty path argument")
     if output is None:
-        raise UsageError("missing --output FILE")
+        if not implicit:
+            raise UsageError("missing --output FILE")
+        try:
+            output = "-" if source == "-" else str(Path(source).with_suffix(".pdf"))
+        except ValueError as exc:
+            raise UsageError("cannot derive output path") from exc
+        if source != "-" and Path(output) == Path(source):
+            raise UsageError("specify a distinct PDF output with -o")
     font_spec = CliFontSpec(
         fonts_dir=fonts_dir,
         role_specs=tuple(role_specs),
@@ -847,7 +923,9 @@ def run(
         )
         return EXIT_SUCCESS
     if isinstance(command, ConvertCommand):
-        return _run_convert(command, stdin, stderr, cancellation)
+        return _run_convert(command, stdin, stdout, stderr, cancellation)
+    if isinstance(command, AddBookmarksCommand):
+        return _run_add_bookmarks(command, stdin, stdout, stderr, cancellation)
     return _run_inspect(command, stdin, stdout, stderr, cancellation)
 
 
@@ -882,15 +960,111 @@ def _check_output_target(
     return None
 
 
+def _protect_stdin(protected: list[tuple[str, BinaryIO]], stdin: BinaryIO | None) -> None:
+    # A redirected file is still an input after _open_input spools its contents.
+    if stdin is not None:
+        try:
+            stdin.fileno()
+        except (io.UnsupportedOperation, AttributeError):
+            return  # in-memory stream
+        protected.append(("standard input", stdin))
+
+
+@contextmanager
+def _staged_pdf(
+    target: str, stdout: ByteSink, protected: Sequence[tuple[str, BinaryIO]], *, force: bool
+) -> Iterator[BinaryIO]:
+    """Publish only completed PDFs, preserving inputs and racing no-clobber writers."""
+    if target == "-":
+        if getattr(stdout, "isatty", lambda: False)():
+            raise InputFailure("refusing to write binary PDF to a terminal")
+        try:
+            fd = getattr(stdout, "fileno", lambda: None)()
+        except io.UnsupportedOperation:
+            fd = None  # e.g. a BytesIO sink
+        if fd is not None:
+            destination = os.fstat(fd)
+            for label, handle in protected:
+                if stat.S_ISREG(destination.st_mode) and os.path.samestat(
+                    os.fstat(handle.fileno()), destination
+                ):
+                    raise InputFailure(f"standard output is the same file as input {label}")
+        with tempfile.TemporaryFile() as spool:
+            yield cast("BinaryIO", spool)
+            spool.seek(0)
+            while chunk := spool.read(COPY_CHUNK):
+                _write_all(stdout, chunk)
+            _flush(stdout)
+        return
+
+    path = Path(target)
+    error = _check_output_target(path, protected, force=force)
+    if error:
+        raise InputFailure(error)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stage = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".caj2pdf.tmp", delete=False)
+    temporary = Path(stage.name)
+    try:
+        with stage:
+            yield cast("BinaryIO", stage)
+            stage.flush()
+            os.fsync(stage.fileno())
+        error = _check_output_target(path, protected, force=force)
+        if error:
+            raise InputFailure(error)
+        commit_temp_file(temporary, path, allow_overwrite=force)
+    except BaseException:
+        remove_temp_file(temporary)
+        raise
+
+
+def _run_add_bookmarks(
+    command: AddBookmarksCommand,
+    stdin: BinaryIO | None,
+    stdout: ByteSink,
+    stderr: ByteSink,
+    cancellation: Cancellation,
+) -> int:
+    limits = Limits()
+    try:
+        with ExitStack() as stack:
+            protected: list[tuple[str, BinaryIO]] = []
+
+            def open_source(path: str) -> FileSource:
+                handle, close = _open_input(path, limits.max_input_bytes, stdin)
+                stack.callback(close)
+                if path != "-":
+                    protected.append((repr(path), handle))
+                else:
+                    _protect_stdin(protected, stdin)
+                return FileSource(handle)
+
+            outline = read_outline(open_source(command.source), limits, cancellation)
+            if not outline:
+                raise InputFailure("source CAJ has no bookmarks")
+            pdf = open_source(command.pdf)
+            index = index_pdf(pdf, limits, cancellation)
+            if index.has_outlines:
+                raise InputFailure("input PDF already contains an outline")
+            with _staged_pdf(command.output, stdout, protected, force=command.force) as sink:
+                writer = PdfOutlineAppender.begin(pdf, sink, index, limits, cancellation)
+                for bookmark in outline:
+                    writer.add_bookmark(bookmark)
+                writer.finish()
+        return EXIT_SUCCESS
+    except (Caj2pdfError, InputFailure, OSError, ValueError) as error:
+        return _diagnose(stderr, f"cannot add bookmarks: {error}", EXIT_FAILURE)
+
+
 def _run_convert(
     command: ConvertCommand,
     stdin: BinaryIO | None,
+    stdout: ByteSink,
     stderr: ByteSink,
     cancellation: Cancellation,
 ) -> int:
     limits = Limits()
     name = "standard input" if command.input == "-" else f"'{command.input}'"
-    out_path = Path(command.output)
 
     # Open in Rust order: input -> response -> output check, keeping handles open until commit.
     try:
@@ -901,12 +1075,13 @@ def _run_convert(
     protected: list[tuple[str, BinaryIO]] = []
     if command.input != "-":
         protected.append((name, handle))
+    else:
+        _protect_stdin(protected, stdin)
 
     resp_handle: BinaryIO | None = None
     resp_close: Callable[[], None] | None = None
     ttkn_response: TtknResponse | None = None
     opened_fonts: OpenedFonts | None = None
-    tmp_path: Path | None = None
     try:
         if command.ttkn_response_file is not None:
             resp_label = f"'{command.ttkn_response_file}'"
@@ -977,13 +1152,7 @@ def _run_convert(
                 EXIT_USAGE if error.is_usage else EXIT_FAILURE,
             )
 
-        target_err = _check_output_target(out_path, protected, force=command.force)
-        if target_err is not None:
-            return _diagnose(stderr, target_err, EXIT_FAILURE)
-
-        tmp_path = out_path.with_name(f".{out_path.stem}.{uuid.uuid4().hex[:8]}.caj2pdf.tmp")
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(tmp_path, "wb") as out_file:
+        with _staged_pdf(command.output, stdout, protected, force=command.force) as out_file:
             opts = ConvertOptions(
                 include_bookmarks=command.bookmarks,
                 allow_damaged=command.allow_damaged,
@@ -995,16 +1164,6 @@ def _run_convert(
                 )
             else:
                 report = convert(source, out_file, limits, progress, opts)
-            out_file.flush()
-            try:
-                os.fsync(out_file.fileno())
-            except OSError:
-                pass
-        commit_err = _check_output_target(out_path, protected, force=command.force)
-        if commit_err is not None:
-            tmp_path.unlink(missing_ok=True)
-            return _diagnose(stderr, commit_err, EXIT_FAILURE)
-        os.replace(tmp_path, out_path)
         info_for_warnings = DocumentInfo(
             format=report.format,
             variant=report.variant,
@@ -1035,8 +1194,6 @@ def _run_convert(
                 pass
         return EXIT_PARTIAL if report.omitted_pages else EXIT_SUCCESS
     except Caj2pdfError as error:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
         role = unreadable_font(opened_fonts, error, limits, cancellation)
         if role:
             return _diagnose(
@@ -1055,12 +1212,16 @@ def _run_convert(
             f"cannot convert {name}: {_describe(error, progress, empty)}",
             EXIT_FAILURE,
         )
-    except OSError as error:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
+    except InputFailure as error:
+        return _diagnose(stderr, error.message, EXIT_FAILURE)
+    except (OSError, ValueError) as error:
+        if command.output == "-":
+            message, code = _stdout_failure(error)
+            return _diagnose(stderr, message, code)
+        detail = str(error) if isinstance(error, ValueError) else _io_error_text(error)
         return _diagnose(
             stderr,
-            f"cannot write '{command.output}': {_io_error_text(error)}",
+            f"cannot write '{command.output}': {detail}",
             EXIT_FAILURE,
         )
     finally:
@@ -1068,8 +1229,6 @@ def _run_convert(
             ttkn_response.clear()
         if opened_fonts is not None:
             opened_fonts.close()
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
         if resp_close is not None:
             resp_close()
         close()

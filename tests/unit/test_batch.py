@@ -220,12 +220,12 @@ def test_engine_inspect_convert_skip_and_retry(tmp_path: Path) -> None:
 
     hn_path = work_dir / "valid.hn"
     hn_path.write_bytes(image_hn_with_bookmarks(3))
-    c8_path = work_dir / "valid.c8"
+    c8_path = work_dir / "retry.c8"
     c8_path.write_bytes(image_c8())
     bad_path = work_dir / "corrupt.caj"
     bad_path.write_bytes(b"\x00\x01\x02\x03")
 
-    fail_first: set[str] = {"valid.c8"}
+    fail_first: set[str] = {"retry.c8"}
 
     def fake_converter(
         job: Job,
@@ -253,33 +253,40 @@ def test_engine_inspect_convert_skip_and_retry(tmp_path: Path) -> None:
         assert by_name["valid.hn"].status is JobStatus.QUEUED
         assert by_name["valid.hn"].page_count == 1
         assert by_name["valid.hn"].bookmark_count == 3
-        assert by_name["valid.c8"].status is JobStatus.QUEUED
+        assert by_name["retry.c8"].status is JobStatus.QUEUED
         assert by_name["corrupt.caj"].status is JobStatus.FAILED
 
-        # Start conversion: valid.hn succeeds, valid.c8 fails once
+        # Start conversion: valid.hn succeeds, retry.c8 fails once
         engine.start()
         assert engine.wait_idle(timeout=5.0)
 
         by_name = {j.source_name: j for j in engine.list_jobs()}
         assert by_name["valid.hn"].status is JobStatus.COMPLETED
         assert (work_dir / "valid.pdf").read_bytes() == b"%PDF-1.7\n%%EOF\n"
-        assert by_name["valid.c8"].status is JobStatus.FAILED
+        assert by_name["retry.c8"].status is JobStatus.FAILED
 
-        # Retry valid.c8: succeeds on second attempt, writing to custom or sibling path
-        assert engine.retry_job(by_name["valid.c8"].id)
+        # Introduce the conflict only after observing the simulated failure.
+        # Two workers targeting valid.pdf used to race: an early HN completion
+        # could skip C8 before the fake converter was ever called.
+        assert not fail_first
+        blocker = work_dir / "retry.pdf"
+        blocker.write_bytes(b"original")
+        assert engine.retry_job(by_name["retry.c8"].id)
         assert engine.wait_idle(timeout=5.0)
-        retried = engine.get_job(by_name["valid.c8"].id)
-        assert retried is not None and retried.status is JobStatus.SKIPPED  # valid.pdf exists!
+        retried = engine.get_job(by_name["retry.c8"].id)
+        assert retried is not None and retried.status is JobStatus.SKIPPED
+        assert blocker.read_bytes() == b"original"
 
-        # Switch conflict policy to RENAME and retry -> writes `valid (1).pdf`
+        # Switch conflict policy to RENAME and retry -> writes `retry (1).pdf`
         cfg = engine.get_settings()
         cfg.conflict_policy = ConflictPolicy.RENAME
         engine.update_settings(cfg)
-        assert engine.retry_job(by_name["valid.c8"].id)
+        assert engine.retry_job(by_name["retry.c8"].id)
         assert engine.wait_idle(timeout=5.0)
-        renamed = engine.get_job(by_name["valid.c8"].id)
+        renamed = engine.get_job(by_name["retry.c8"].id)
         assert renamed is not None and renamed.status is JobStatus.COMPLETED
-        assert (work_dir / "valid (1).pdf").is_file()
+        assert (work_dir / "retry (1).pdf").is_file()
+        assert blocker.read_bytes() == b"original"
 
 
 def test_unusable_output_directory_can_be_corrected_and_retried(tmp_path: Path) -> None:
