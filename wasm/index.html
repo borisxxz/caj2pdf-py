@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>CAJ 转 PDF · 本地 WebAssembly</title>
+<link rel="stylesheet" href="style.css">
+<main>
+  <header>caj2pdf-py　 /　 WebAssembly</header>
+  <h1>本地转换 PDF</h1>
+  <p>文档只在浏览器里处理。可先查看文档类型和页数，再转换并下载。</p>
+  <section>
+    <label for="source">选择文档</label>
+    <input type="file" id="source" aria-describedby="limits">
+    <small id="limits">文档与所选字体合计限 128 MiB，输出限 128 MiB。</small>
+    <details id="fonts">
+      <summary>HN-B / C8 文字页字体 <span id="font-state">可选</span></summary>
+      <small id="font-help">先选文档。仅选择有权嵌入 PDF 的本机字体。两项都要选，可选同一文件。支持 TTF、OTF，TTC 仅取第一个字体。缺字或特殊符号可能导致转换失败。</small>
+      <fieldset disabled>
+        <legend>本地字体</legend>
+        <label for="cjk">中日韩字体</label>
+        <input type="file" id="cjk" accept=".ttf,.otf,.ttc" autocomplete="off"
+               aria-describedby="font-help font-error">
+        <label for="latin">拉丁字体</label>
+        <input type="file" id="latin" accept=".ttf,.otf,.ttc" autocomplete="off"
+               aria-describedby="font-help font-error">
+        <button id="clear" disabled>清空字体</button>
+      </fieldset>
+      <small>只在转换时读取。页面不上传、不缓存，换文档时自动清空。</small>
+    </details>
+    <div id="font-error" role="alert" tabindex="-1"></div>
+    <label class="option"><input type="checkbox" id="bookmarks" checked> 保留支持的目录书签</label>
+    <div class="actions">
+      <button id="inspect" disabled>查看信息</button>
+      <button id="convert" disabled>转换为 PDF</button>
+      <button id="cancel" hidden>取消</button>
+    </div>
+    <progress max="1" value="0" hidden aria-label="读取进度"></progress>
+    <output role="status" aria-live="polite">正在载入本地转换器…</output>
+    <a id="download" hidden>下载 PDF</a>
+  </section>
+</main>
+<script type="module" src="demo.mjs"></script>
+</html>

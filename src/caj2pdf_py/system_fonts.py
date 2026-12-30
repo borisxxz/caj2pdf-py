@@ -11,6 +11,7 @@ import stat
 import sys
 from collections.abc import Mapping, Sequence
 from contextlib import ExitStack
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .core.convert import Fonts
@@ -85,7 +86,18 @@ def font_roots(platform: str, env: Mapping[str, str]) -> list[Path]:
     return list(dict.fromkeys(p for p in roots if p.is_absolute()))
 
 
-def _candidates(roots: Sequence[Path], cancellation: Cancellation) -> dict[str, list[Path]]:
+@dataclass
+class FontSearchReport:
+    """Diagnostics for one CLI search. Font handles stay with OpenedFonts."""
+
+    choices: list[tuple[str, Path, int, str]] = field(default_factory=list)
+    missing: str | None = None
+    stopped_after: int | None = None
+
+
+def _candidates(
+    roots: Sequence[Path], cancellation: Cancellation, report: FontSearchReport | None = None
+) -> dict[str, list[Path]]:
     found: dict[str, list[Path]] = {}
     visited: set[Path] = set()
     budget = MAX_ENTRIES
@@ -104,6 +116,8 @@ def _candidates(roots: Sequence[Path], cancellation: Cancellation) -> dict[str, 
                     check_cancelled(cancellation)
                     if budget == 0:
                         # Skip an incomplete listing rather than choosing an arbitrary subset.
+                        if report is not None:
+                            report.stopped_after = MAX_ENTRIES
                         return found
                     budget -= 1
                     entries.append(entry)
@@ -141,13 +155,15 @@ def _match(source: FileSource, name: str, limits: Limits, cancel: Cancellation) 
     return None
 
 
-def open_installed_fonts(limits: Limits, cancellation: Cancellation) -> OpenedFonts | None:
+def open_installed_fonts(
+    limits: Limits, cancellation: Cancellation, *, report: FontSearchReport | None = None
+) -> OpenedFonts | None:
     """Keep the exact validated handles for conversion and output overwrite protection."""
     check_cancelled(cancellation)
-    files = _candidates(font_roots(sys.platform, os.environ), cancellation)
+    files = _candidates(font_roots(sys.platform, os.environ), cancellation, report)
     opened = OpenedFonts(fonts=Fonts(roles=C8PageFonts(cjk=0, latin=1)))
     try:
-        for role in (_CJK, _LATIN):
+        for label, role in (("CJK", _CJK), ("Latin", _LATIN)):
             for name, path in ((n, p) for n in role for p in files.get(n, ())):
                 check_cancelled(cancellation)
                 try:
@@ -160,6 +176,8 @@ def open_installed_fonts(limits: Limits, cancellation: Cancellation) -> OpenedFo
                         opened._handles.append(handle)
                         opened.protected.append((f"'{path}'", handle))
                         opened.fonts.sources.append(C8FontSource(source, face))
+                        if report is not None:
+                            report.choices.append((label, path, face, name))
                         pending.pop_all()
                         break
                 except OperationCancelledError:
@@ -167,6 +185,8 @@ def open_installed_fonts(limits: Limits, cancellation: Cancellation) -> OpenedFo
                 except (OSError, Caj2pdfError):
                     continue
             else:
+                if report is not None:
+                    report.missing = label
                 opened.close()
                 return None
         return opened

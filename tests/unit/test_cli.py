@@ -789,6 +789,104 @@ def _binary_main(args, *, stdout, stdin=None):
     return run(parse(args), stdin, stdout, io.BytesIO(), NEVER_CANCEL)
 
 
+@pytest.mark.parametrize(
+    ("args", "reason"),
+    [
+        (["src"], "add-bookmarks requires SOURCE_CAJ and INPUT_PDF"),
+        (["src", "pdf", "extra"], "unexpected argument 'extra'"),
+        (["src", "pdf"], "add-bookmarks requires -o OUTPUT_PDF"),
+        (["-", "-", "-o", "out"], "only one input can be read from standard input"),
+    ],
+)
+def test_bookmark_usage_contract(args: list[str], reason: str) -> None:
+    with pytest.raises(UsageError) as err:
+        parse(["add-bookmarks", *args])
+    assert err.value.message == reason
+
+
+def test_compact_options_only_apply_in_option_position() -> None:
+    for flag in ("-V", "--version"):
+        assert isinstance(parse(["add-bookmarks", flag]), Version)
+    assert parse(["-qfo=out.pdf", "src"]) == parse(["src", "-f", "--quiet", "-oout.pdf"])
+    assert parse(["-fq", "src", "-o", "-qf"]) == ConvertCommand(
+        "src", "-qf", force=True, quiet=True
+    )
+    assert parse(["-oout.pdf", "--", "-qf"]) == ConvertCommand("-qf", "out.pdf")
+    assert parse(["add-bookmarks", "a", "b", "-foout"]) == parse(
+        ["add-bookmarks", "a", "b", "--force", "-o", "out"]
+    )
+    with pytest.raises(UsageError):
+        parse(["-qfx", "src"])
+    with pytest.raises(UsageError):
+        parse(["add-bookmarks", "a", "b", "-qfoout"])
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (CAA_DESCRIPTOR, b"obtain the referenced document and convert that file"),
+        (b"TEB" + bytes(64), b"TEB input is recognized, but TEB conversion is not supported"),
+        (b"not a document", b"unrecognized input format"),
+    ],
+)
+def test_conversion_format_advice_preserves_existing_output(
+    tmp_path: Path, payload: bytes, message: bytes
+) -> None:
+    from caj2pdf_py.core.iosrc import NEVER_CANCEL
+
+    src = write(tmp_path, "input.bin", payload)
+    out = write(tmp_path, "old.pdf", b"old data")
+    err = io.BytesIO()
+    command = parse(["-qfo", str(out), str(src)])
+    assert run(command, None, io.BytesIO(), err, NEVER_CANCEL) == EXIT_FAILURE
+    assert message in err.getvalue()
+    assert src.read_bytes() == payload
+    assert out.read_bytes() == b"old data"
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_terminal_progress_keeps_binary_output_and_errors_separate(tmp_path: Path) -> None:
+    from pypdf import PdfWriter
+
+    from caj2pdf_py.core.iosrc import NEVER_CANCEL
+
+    class Terminal(io.BytesIO):
+        def isatty(self) -> bool:
+            return True
+
+    class BrokenTerminal(Terminal):
+        def write(self, data: bytes) -> int:
+            raise BrokenPipeError
+
+    buf = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.write(buf)
+    src = write(tmp_path, "source.pdf", buf.getvalue())
+    for stderr, flags in [
+        (Terminal(), []),
+        (Terminal(), ["-q"]),
+        (io.BytesIO(), []),
+        (BrokenTerminal(), []),
+    ]:
+        stdout = io.BytesIO()
+        cmd = parse([str(src), "-o-", *flags])
+        assert run(cmd, None, stdout, stderr, NEVER_CANCEL) == EXIT_SUCCESS
+        assert stdout.getvalue() == buf.getvalue()
+        if type(stderr) is Terminal and not flags:
+            assert b"\rcaj2pdf: reading input " in stderr.getvalue()
+            assert stderr.getvalue().endswith(b"\r" + b" " * 30 + b"\r")
+        else:
+            assert stderr.getvalue() == b""
+    for option in ("-fo", "-qfo"):
+        stderr = Terminal()
+        cmd = parse([str(src), option, str(src)])
+        assert run(cmd, None, io.BytesIO(), stderr, NEVER_CANCEL) == EXIT_FAILURE
+        assert b"same file" in stderr.getvalue()
+    assert src.read_bytes() == buf.getvalue()
+    assert not list(tmp_path.glob("*.tmp"))
+
+
 def test_implicit_and_binary_output(tmp_path: Path) -> None:
     from pypdf import PdfWriter
 

@@ -137,6 +137,51 @@ def test_cli_and_batch(pair: tuple[Path, Path], tmp_path: Path, variant: bytes) 
     assert result.read_bytes() == out.read_bytes()
 
 
+def test_cli_reports_only_validated_installed_faces(
+    pair: tuple[Path, Path], tmp_path: Path
+) -> None:
+    cjk, latin = pair
+    src = tmp_path / "native.caj"
+    recs = struct.pack("<HHHHHHHH", 0x8001, 500, 0x8002, 0x10A5, 300, 0xD6D0, 0x8004, 0)
+    src.write_bytes(_make_native_doc(b"C8", recs))
+    baseline = None
+    for flag in ("-o-", "-qo-"):
+        out = io.BytesIO()
+        err = io.BytesIO()
+        assert run(parse([str(src), flag]), None, out, err, NEVER_CANCEL) == EXIT_SUCCESS
+        assert b"warning: C8/HN-B bookmarks" in err.getvalue()
+        if flag == "-o-":
+            baseline = out.getvalue()
+            assert baseline.startswith(b"%PDF")
+            assert b"using installed CJK font " in err.getvalue()
+            assert b"SIMSUN.TTC#1 (SimSun)" in err.getvalue()
+            assert b"using installed Latin font " in err.getvalue()
+            assert b"times.ttf (TimesNewRomanPSMT)" in err.getvalue()
+        else:
+            assert b"using installed" not in err.getvalue()
+            assert out.getvalue() == baseline
+    for path in (cjk, latin):
+        original = path.read_bytes()
+        cmd = parse([str(src), "-qfo", str(path)])
+        err = io.BytesIO()
+        assert run(cmd, None, io.BytesIO(), err, NEVER_CANCEL) == EXIT_FAILURE
+        assert b"same file" in err.getvalue()
+        assert path.read_bytes() == original
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_font_search_reports_missing_face_and_limit(
+    pair: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, latin = pair
+    monkeypatch.setattr(sf, "MAX_ENTRIES", 2)
+    report = sf.FontSearchReport()
+    assert sf.open_installed_fonts(Limits(), NEVER_CANCEL, report=report) is None
+    assert report.missing == "Latin"
+    assert report.stopped_after == 2
+    assert latin.exists()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="No symbolic links in Windows verification")
 def test_no_descent_into_directory_links(tmp_path: Path) -> None:
     root = tmp_path / "fonts"

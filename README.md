@@ -58,21 +58,30 @@ Get-FileHash .\caj2pdf-py-0.1.5-win64-portable.zip -Algorithm SHA256
 
 ## 开发分支新增功能（不含在已发布的 0.1.5 中）
 
-对照上游 Rust `v0.8.1` 和默认分支 `5d5b3e4`，复用 Python 的目录解析及 PDF 增量写入器。保留桌面和网页批处理、历史记录、重试、外置字体及无网络转换。新增 Windows、macOS 与 Linux 系统字体自动配对。没有捆绑原仓字体，也没有移植 Node.js、WASM 等独立发行物。
+对照上游 Rust [`v0.8.1` 的固定提交](https://github.com/rwv/caj2pdf-rust/tree/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5)，保留 Python 的目录解析、PDF 增量写入、桌面和网页批处理、历史记录和重试。Windows、macOS 与 Linux 可自动配对系统字体，项目不随附字体。
+
+除 Python 入口外，开发分支提供[浏览器 WebAssembly 演示](wasm/README.md)和 [Node.js 示例](node/README.md)。两者共用一份需自行构建的 WebAssembly 模块，转换在本机进行。浏览器页面可为 HN-B 和 C8 文字页手动选择有权嵌入的本地字体。可查阅[上游功能对照和验证方法](docs/UPSTREAM.md)。
+
+### 如何使用当前源码
+
+已下载的 0.1.5 便携包不会自动获得开发分支功能。要使用新命令，请准备 Python 3.11 或更高版本和 uv，取得当前 `main` 源码后，在含 `pyproject.toml` 和 `uv.lock` 的目录运行以下命令。首次安装依赖需要联网或预先准备依赖缓存。已有源码环境在更新代码后也请重新执行 `uv sync --locked`。源码版本号暂时仍显示 0.1.5，可用 `git rev-parse HEAD` 核对检出的提交。
 
 ```powershell
+uv sync --locked
+uv run --locked python -m caj2pdf_py convert --help
 uv run python -m caj2pdf_py 论文.caj
 uv run python -m caj2pdf_py add-bookmarks 原稿.caj 无书签.pdf -o 带目录.pdf
 ```
 
-- 省略 `convert` 时默认在输入旁生成同名 `.pdf`，输入为 PDF 时请另指定输出路径。显式 `convert` 仍要求 `-o`。支持 `-o文件名`、`-o=文件名`、`-q` / `--quiet` 和 `--no-bundled-fonts`。本项目本就默认静默且不含字体，仍会报告警告与错误。
+- 省略 `convert` 时默认在输入旁生成同名 `.pdf`，输入为 PDF 时请另指定输出路径。显式 `convert` 仍要求 `-o`。支持 `-o文件名`、`-o=文件名` 和 `-qo文件名`。
+- 转换时在终端的标准错误流显示输入读取进度，自动配对系统字体时另报所选文件、字体名称和集合索引。`-q` / `--quiet` 可关闭这两类提示，警告和错误仍会显示。`--no-bundled-fonts` 保留为兼容参数，Python 只使用外部字体。
 - 补书签时，请确认 CAJ 和目标 PDF 页序一致。缺少书签、已有目录或引用页超出范围时拒绝写出。两个输入中至多一个可用 `-` 从标准输入读取。
 - 两个命令均可用 `-o -` 输出到二进制管道，先在临时目录暂存完整 PDF。请用能无损传输字节的管道，勿将输出重定向到原件，外壳可能在程序启动前截断文件。日常建议使用 `-o 输出.pdf`，默认即便有其他进程同时创建目标也不会覆盖。
 - 窄屏下队列和详情纵向排列，点击或用键盘选择文件以查看完整信息。筛选条件与文件名都可用 Tab 定位，按 Enter 或空格选择。
 
 ## 转换文档（convert 命令）
 
-`uv run python -m caj2pdf_py convert INPUT -o OUTPUT [--fonts PATH] [--font-<role> FILE[#N]] [--font-embedding subset|full] [--no-system-fonts] [--no-bookmarks] [--allow-damaged] [--ttkn-response-file FILE] [-f|--force]` 将受支持的文档流式转换为 PDF（`INPUT` 为 `-` 时从标准输入读取）。
+`uv run python -m caj2pdf_py convert INPUT -o OUTPUT [--fonts PATH] [--font-<role> FILE[#N]] [--font-embedding subset|full] [--no-system-fonts] [--no-bundled-fonts] [--no-bookmarks] [--allow-damaged] [--ttkn-response-file FILE] [-f|--force] [-q|--quiet]` 将受支持的文档流式转换为 PDF（`INPUT` 为 `-` 时从标准输入读取）。
 
 - `-o, --output FILE`：目标 PDF 路径（先写入同目录 `.caj2pdf.tmp` 临时文件，`fsync` 并复检同文件保护后原子提交）。
 - `--fonts, --font-dir PATH`：为 C8/HN-B 原生文字页指定外部字体目录（支持 CAJViewer `Resource\cajfonts` 目录或 `cjk.*`/`latin.*` 角色目录）或已校验的外置 `caj2pdf-fonts-v1.bin` 包；若未指定且未开启 `--no-system-fonts`，会自动探测 `CAJ2PDF_FONT_DIRS` 环境变量与本机已安装的完整 CAJViewer `Resource\cajfonts` 目录，未发现预设再尝试配对已安装的中英文字体。所有已打开字体文件同样受防覆盖保护（即使指定 `--force`）。

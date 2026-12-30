@@ -41,7 +41,7 @@ from .core.convert import (
     native_font_mode,
 )
 from .core.detect import InputFormat, Progress, detect_source
-from .core.error import Caj2pdfError, invalid
+from .core.error import Caj2pdfError, ErrorKind, invalid
 from .core.hnc8 import ImageRecord, PageRecord, TextStructure
 from .core.hnc8.native_glyphs import MAX_NATIVE_FONT_GLYPHS
 from .core.inspect import (
@@ -70,7 +70,7 @@ from .fonts import (
     open_fonts_from_dir,
     unreadable_font,
 )
-from .system_fonts import open_installed_fonts
+from .system_fonts import FontSearchReport, open_installed_fonts
 from .version import app_version
 
 __all__ = [
@@ -137,7 +137,7 @@ Arguments:
 
 Options:
   -o, --output FILE                        Output PDF path (- for binary stdout)
-  -q, --quiet                              Suppress progress (already quiet by default)
+  -q, --quiet                              Hide terminal progress and installed font choices
       --no-bundled-fonts                   Compatibility flag (always external fonts)
       --no-bookmarks                       Omit document bookmarks
       --allow-damaged                      Replace damaged CAJ pages with blanks; exit 3 if any
@@ -237,6 +237,7 @@ class ConvertCommand:
     force: bool = False
     ttkn_response_file: str | None = None
     font_spec: CliFontSpec = CliFontSpec()
+    quiet: bool = False
 
 
 @dataclass(frozen=True)
@@ -313,12 +314,24 @@ def parse(args: Sequence[str]) -> Command:
     return _parse_convert(args, implicit=True)
 
 
-def _output_option(tokens: Sequence[str], index: int, previous: str | None) -> tuple[str, int]:
+def _short_flags(token: str, allowed: str) -> tuple[str, str]:
+    """Split a short option cluster, leaving the output option and its path intact."""
+    if token.startswith("-") and not token.startswith("--"):
+        body = token[1:]
+        rest = body.lstrip(allowed)
+        if not rest or rest.startswith("o"):
+            return body.removesuffix(rest), "-" + rest if rest else ""
+    return "", token
+
+
+def _output_option(
+    tokens: Sequence[str], index: int, previous: str | None, token: str
+) -> tuple[str, int]:
     if previous is not None:
         raise UsageError("option '--output' was given more than once")
-    name, assigned, value = tokens[index].partition("=")
+    name, assigned, value = token.partition("=")
     if name.startswith("-o") and name != "-o":
-        return tokens[index][2:], index + 1
+        return token[2:], index + 1
     path, index = _consume_option_value(tokens, index, name, assigned, value)
     if not path:
         raise UsageError("empty path argument")
@@ -333,28 +346,43 @@ def _parse_add_bookmarks(args: Sequence[str]) -> Command:
     while index < len(args):
         token = args[index]
         if not positional and token.startswith("-") and token != "-":
+            flags, token = _short_flags(token, "f")
+            force |= "f" in flags
+            if not token:
+                index += 1
+                continue
             if token == "--":
                 positional = True
+            elif token in ("-V", "--version"):
+                return Version()
             elif token in ("--help", "-h"):
                 return Help(
                     "Copy a CAJ outline to a PDF without existing bookmarks.\n"
                     "Usage: caj2pdf add-bookmarks SOURCE_CAJ INPUT_PDF -o OUTPUT_PDF [--force]\n"
                     "Use - for one input or for binary standard output.\n"
+                    "  -f, --force   Replace an existing output, never either input\n"
+                    "  -V, --version Print version\n"
                 )
-            elif token in ("-f", "--force"):
+            elif token == "--force":
                 force = True
             elif token.startswith("-o") or token.partition("=")[0] == "--output":
-                output, index = _output_option(args, index, output)
+                output, index = _output_option(args, index, output, token)
                 continue
             else:
                 raise UsageError(f"unrecognized option '{token}'")
         elif not token:
             raise UsageError("empty path argument")
+        elif len(paths) == 2:
+            raise UsageError(f"unexpected argument '{token}'")
         else:
             paths.append(token)
         index += 1
-    if len(paths) != 2 or paths == ["-", "-"] or output is None:
-        raise UsageError("expected SOURCE_CAJ INPUT_PDF -o OUTPUT_PDF (at most one stdin)")
+    if len(paths) != 2:
+        raise UsageError("add-bookmarks requires SOURCE_CAJ and INPUT_PDF")
+    if output is None:
+        raise UsageError("add-bookmarks requires -o OUTPUT_PDF")
+    if paths == ["-", "-"]:
+        raise UsageError("only one input can be read from standard input")
     return AddBookmarksCommand(paths[0], paths[1], output, force)
 
 
@@ -364,6 +392,7 @@ def _parse_convert(args: Sequence[str], *, implicit: bool = False) -> Command:
     bookmarks = True
     allow_damaged = False
     force = False
+    quiet = False
     ttkn_response_file: str | None = None
     fonts_dir: str | None = None
     role_specs: list[tuple[str, str]] = []
@@ -384,6 +413,12 @@ def _parse_convert(args: Sequence[str], *, implicit: bool = False) -> Command:
             index += 1
             continue
         if not positional_only and token.startswith("-") and token != "-":
+            flags, token = _short_flags(token, "fq")
+            force |= "f" in flags
+            quiet |= "q" in flags
+            if not token:
+                index += 1
+                continue
             name, assigned, value = token.partition("=")
             if name in ("-h", "--help"):
                 _refuse_attached_value(name, assigned, value)
@@ -392,11 +427,12 @@ def _parse_convert(args: Sequence[str], *, implicit: bool = False) -> Command:
                 _refuse_attached_value(name, assigned, value)
                 return Version()
             if name.startswith("-o") or name == "--output":
-                output, index = _output_option(args, index, output)
+                output, index = _output_option(args, index, output, token)
                 continue
             if name in ("-q", "--quiet", "--no-bundled-fonts"):
-                # Python uses external fonts and produces no interactive progress by default.
+                # --no-bundled-fonts is a compatibility flag. Python only uses external fonts.
                 _refuse_attached_value(name, assigned, value)
+                quiet |= name != "--no-bundled-fonts"
                 index += 1
                 continue
             if name == "--no-bookmarks":
@@ -553,6 +589,7 @@ def _parse_convert(args: Sequence[str], *, implicit: bool = False) -> Command:
         force=force,
         ttkn_response_file=ttkn_response_file,
         font_spec=font_spec,
+        quiet=quiet,
     )
 
 
@@ -734,21 +771,65 @@ def _stdout_failure(error: OSError | ValueError) -> tuple[str, int]:
     return f"cannot write standard output: {text}", EXIT_FAILURE
 
 
+def _inform(stderr: ByteSink, message: str) -> None:
+    """A failed diagnostic write must not interrupt a conversion."""
+    try:
+        _write_all(stderr, message.encode("utf-8", errors="replace"))
+        _flush(stderr)
+    except (OSError, ValueError):
+        pass
+
+
+def _report_fonts(stderr: ByteSink, search: FontSearchReport) -> None:
+    for role, path, face, name in search.choices:
+        # Keep one line per validated face, even for paths containing control characters.
+        display = "".join(ch if ch.isprintable() else "?" for ch in str(path))
+        suffix = f"#{face}" if face else ""
+        _inform(stderr, f"{PROGRAM}: using installed {role} font {display}{suffix} ({name})\n")
+    if search.stopped_after is not None:
+        _inform(
+            stderr,
+            f"{PROGRAM}: note: the font search stopped after "
+            f"{search.stopped_after} directory entries\n",
+        )
+
+
 class _Reported(Progress):
-    """The core's view of one operation (`Progress`, progress.rs:8-28): the family
-    it reported, for diagnostics; nothing is printed, and the process signal cancels."""
+    """Record the detected format, cancellation and optional terminal progress."""
 
     def __init__(self, cancellation: Cancellation) -> None:
         self.reported: bool = False
         self.reported_format: InputFormat | None = None
         self._cancellation = cancellation
+        self._terminal: ByteSink | None = None
+        self._shown: int | None = None
 
     def format(self, format: InputFormat | None) -> None:
         self.reported = True
         self.reported_format = format
 
     def input_read(self, done: int, total: int) -> None:
-        return None
+        if self._terminal is not None:
+            percent = done * 100 // max(total, 1)
+            if percent != self._shown:
+                self._shown = percent
+                _inform(self._terminal, f"\r{PROGRAM}: reading input {percent:>3}%")
+
+    @contextmanager
+    def terminal(self, stderr: ByteSink | None) -> Iterator[None]:
+        """Show only the conversion pass, never metadata reads during font discovery."""
+        try:
+            if stderr is not None and getattr(stderr, "isatty", lambda: False)():
+                self._terminal = stderr
+        except (OSError, ValueError):
+            pass
+        try:
+            yield
+        finally:
+            if self._terminal is not None and self._shown is not None:
+                _inform(self._terminal, "\r" + " " * 30 + "\r")
+            self._terminal = None
+            self._shown = None
 
     def is_cancelled(self) -> bool:
         return self._cancellation.is_cancelled()
@@ -760,6 +841,15 @@ def _describe(error: Caj2pdfError, progress: _Reported, empty: bool) -> str:
         return "input is empty" if empty else "unrecognized input format"
     if error.reason == FONTS_REQUIRE_HNC8:
         return "explicit native fonts require a C8 or HN-B document"
+    if error.kind is ErrorKind.UNSUPPORTED_FORMAT:
+        fmt = progress.reported_format
+        if fmt is InputFormat.CAA:
+            return (
+                "CAA input is a target descriptor. "
+                "Please obtain the referenced document and convert that file"
+            )
+        if fmt in (InputFormat.TEB, InputFormat.NH):
+            return f"{fmt} input is recognized, but {fmt} conversion is not supported"
     return str(error)
 
 
@@ -1103,6 +1193,7 @@ def _run_convert(
             return _diagnose(stderr, f"cannot convert {name}: {error}", EXIT_FAILURE)
 
         fspec = command.font_spec
+        search = FontSearchReport()
         try:
             if fspec.has_explicit_sources():
                 detected = detect_source(source, limits, progress)
@@ -1132,13 +1223,17 @@ def _run_convert(
                             embedding=FontEmbedding.SUBSET, is_auto=True,
                         )
                     elif not fspec.no_system_fonts:
-                        opened_fonts = open_installed_fonts(limits, cancellation)
+                        opened_fonts = open_installed_fonts(limits, cancellation, report=search)
                     if opened_fonts is None:
                         detail = (
                             "automatic discovery disabled by --no-system-fonts"
                             if fspec.no_system_fonts
                             else "no pair found via CAJ2PDF_FONT_DIRS, CAJViewer or installed fonts"
                         )
+                        if search.missing:
+                            detail += f", no usable {search.missing} face"
+                        if search.stopped_after is not None:
+                            detail += f", search stopped after {search.stopped_after} entries"
                         raise FontLoadError(
                             f"native C8/HN-B text requires external fonts ({detail}). "
                             "Use --fonts DIR with CAJViewer Resource/cajfonts or "
@@ -1152,7 +1247,12 @@ def _run_convert(
                 EXIT_USAGE if error.is_usage else EXIT_FAILURE,
             )
 
-        with _staged_pdf(command.output, stdout, protected, force=command.force) as out_file:
+        with (
+            _staged_pdf(command.output, stdout, protected, force=command.force) as out_file,
+            progress.terminal(None if command.quiet else stderr),
+        ):
+            if not command.quiet and search.choices:
+                _report_fonts(stderr, search)
             opts = ConvertOptions(
                 include_bookmarks=command.bookmarks,
                 allow_damaged=command.allow_damaged,

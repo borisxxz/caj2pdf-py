@@ -1,0 +1,112 @@
+// Synthetic input only. See caj2pdf-rust v0.8.1 js/test/helpers.mjs for the CAJ layout.
+import assert from "node:assert/strict";
+import test from "node:test";
+import { convert, inspect, loadModule } from "./pkg/node.mjs";
+import { checkHeaders, limit, selection } from "./selection.mjs";
+
+const engine = await loadModule();
+
+test("fonts are opt-in, paired, size-limited and never read by selection", () => {
+  const file = { size: 64 };
+  const cjk = { name: "synthetic.TTC", size: 40 };
+  const latin = { name: "synthetic.otf", size: 24 };
+  assert.equal(selection(file).fonts, false);
+  assert.equal(selection(file, cjk).role, "latin");
+  assert.equal(selection(file, undefined, latin).role, "cjk");
+  assert.deepEqual(selection(file, cjk, latin).fonts, { cjk, latin });
+  assert.equal(selection(file, { ...cjk, size: 0 }, latin).role, "cjk");
+  assert.equal(selection(file, cjk, { ...latin, name: "x.zip" }).role, "latin");
+  assert.ok(selection({ size: limit - 63 }, cjk, latin).error);
+  assert.ok(selection({ size: limit - 64 }, cjk, latin).fonts);
+});
+
+test("header failures identify the affected role and support cancellation", async () => {
+  const signal = new AbortController().signal;
+  const prefix = new Blob([new Uint8Array([0, 1, 0, 0]), new Uint8Array(8)]);
+  const bad = new Blob(["not a font file"]);
+  assert.equal((await checkHeaders({ cjk: prefix, latin: bad }, signal)).role, "latin");
+  assert.equal((await checkHeaders({ cjk: bad, latin: prefix }, signal)).role, "cjk");
+  await assert.rejects(checkHeaders({ cjk: prefix }, AbortSignal.abort()), { name: "AbortError" });
+});
+
+function documentBlob() {
+  const content = "0.2 0.4 0.6 rg 20 10 40 60 re f\n";
+  const objects = [
+    "3 0 obj\n<< /Type /Page /Parent 4 0 R /MediaBox [0 0 215 117] /Resources << >> /Contents 5 0 R >>\nendobj\n",
+    "4 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n",
+    `5 0 obj\n<< /Length ${content.length} >>\nstream\n${content}endstream\nendobj\n`,
+  ].join("");
+  const table = 0x400;
+  const header = Buffer.alloc(table + 12);
+  header.write("CAJ\0");
+  header.writeUInt32LE(1, 0x10);
+  header.writeUInt32LE(table, 0x14);
+  header.writeUInt32LE(1, 0x110);
+  header.write("Chapter", 0x114);
+  header.write("1", 0x114 + 280);
+  header.writeUInt32LE(1, 0x114 + 304);
+  header.writeUInt32LE(header.length, table);
+  header.writeUInt32LE(objects.length, table + 4);
+  header.writeUInt32LE(3, table + 8);
+  return new Blob([header, objects]);
+}
+
+async function render(source, options) {
+  const chunks = [];
+  let flushed = false;
+  const report = await convert(engine, source, {
+    async writeChunk(bytes) { chunks.push(bytes); return bytes.length; },
+    async flush() { flushed = true; },
+  }, options);
+  assert.equal(flushed, true);
+  const pdf = Buffer.concat(chunks);
+  assert.equal(Number(report.outputBytesWritten), pdf.length);
+  return { report, pdf };
+}
+
+test("the local Rust WebAssembly exports both operations", () => {
+  assert.ok(engine instanceof WebAssembly.Module);
+  const names = WebAssembly.Module.exports(engine).map(item => item.name);
+  for (const symbol of ["caj2pdf_inspect", "caj2pdf_convert"]) assert.ok(names.includes(symbol));
+});
+
+test("a synthetic CAJ converts to a PDF with the same page, drawing and bookmark", async () => {
+  const source = documentBlob();
+  const info = await inspect(engine, source);
+  assert.equal(info.format, "caj");
+  assert.equal(info.pageCount, 1);
+  assert.equal(info.bookmarkCount, 1);
+  const { report, pdf } = await render(source, { chunkSize: 64 });
+  assert.equal(report.format, "caj");
+  assert.equal(report.pagesConverted, 1);
+  assert.equal(report.bookmarksWritten, 1);
+  const text = pdf.toString("latin1");
+  assert.match(text, /^%PDF-/);
+  assert.match(text, /20 10 40 60 re f/);
+  assert.match(text, /\/Outlines\b/);
+  const offset = Number(text.match(/startxref\s+(\d+)\s+%%EOF\s*$/)?.[1]);
+  assert.equal(text.slice(offset, offset + 4), "xref");
+  const generated = new Blob([pdf]);
+  assert.equal((await inspect(engine, generated)).pageCount, 1);
+  assert.deepEqual((await render(generated)).pdf, pdf);
+});
+
+test("the caller can disable bookmarks and automatic fonts", async () => {
+  const { report, pdf } = await render(documentBlob(), {
+    includeBookmarks: false, hnc8: { fonts: false },
+  });
+  assert.equal(report.bookmarksWritten, 0);
+  assert.doesNotMatch(pdf.toString("latin1"), /\/Outlines\b/);
+});
+
+test("invalid input, limits, cancellation and sink errors reject", async () => {
+  await assert.rejects(render(new Blob(["unknown"])), { code: "UNSUPPORTED_FORMAT" });
+  await assert.rejects(render(documentBlob(), { limits: { maxInputBytes: 32 } }),
+    error => error.code?.endsWith("LIMIT_EXCEEDED"));
+  await assert.rejects(render(documentBlob(), { signal: AbortSignal.abort() }), { name: "AbortError" });
+  const failure = new Error("Synthetic output failure");
+  await assert.rejects(convert(engine, documentBlob(), {
+    async writeChunk() { throw failure; },
+    async flush() {},
+  }), error => error === failure);
+});
