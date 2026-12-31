@@ -4,15 +4,30 @@ All notable changes to `caj2pdf-py` are documented here.
 
 ## [Unreleased]
 
-- Rebuild the entire `wasm/pkg/` for the browser and Node.js examples. Earlier offline
-  builds could drop text on mixed HN-B pages without fonts. Check previous PDFs against
-  their sources. Conversion now stops before writing a page that needs missing fonts.
-- The Node.js example accepts paired `--font-cjk` and `--font-latin` paths, reports
-  missing runtime files separately, and rejects options mistaken for an output path.
-- Native C8/HN-B conversions in CLI and batch mode now look for compatible installed CJK
-  and Latin fonts when no explicit fonts or presets are available. The bounded search
-  checks PostScript names and embedding permissions, including nonzero collection faces.
-  See the [font guide](docs/USER_GUIDE.md#installed-fonts) for priorities and opt-out.
+## [0.2.0] - 2026-12-31
+
+**Check earlier HN-B PDFs against their originals, especially pages with images.**
+Some older conversions could omit text while retaining images. Keep the original
+documents and regenerate affected PDFs when the text mode is supported.
+
+- Python and WebAssembly now stop when an unsupported HN-B mode declares text on
+  any page. Image-only documents remain supported. HN-B mode 0 supports some
+  text-only pages. Mixed text and images in mode 0 remain unsupported.
+- The CLI and batch converter can pair installed CJK and Latin fonts for native
+  HN-B and C8 text when no explicit fonts or presets are available. See the
+  [font guide](docs/USER_GUIDE.md#installed-fonts) for priorities and opt-out.
+- Use `add-bookmarks` to import a CAJ outline into a separate copy of an existing
+  PDF with matching page order. The CLI also accepts an input path directly and
+  supports staged PDF output to binary pipelines.
+- Batch conversion retries numbered names when another file claims an output
+  path. The queue also supports keyboard selection and a narrow layout.
+- The [browser](wasm/README.md) and [Node.js](node/README.md) examples are
+  available in the source tree and require a separate WASM build. Rebuild the
+  entire `wasm/pkg/` after upgrading. Supply a CJK and Latin font pair for
+  native text. The Windows downloads include the Python application.
+- CI builds the WASM package on Linux and Windows and rejects skipped or empty
+  integration suites. The release workflow verifies the ZIP and installer
+  before publishing them from a separate job.
 
 ## [0.1.5] - 2026-12-30
 

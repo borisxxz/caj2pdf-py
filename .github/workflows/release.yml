@@ -111,23 +111,29 @@ jobs:
           fail_on_unmatched_files: true
           overwrite_files: false
           body: |
-            ## v0.1.5 · 批处理文件名与下载保护
+            ## v0.2.0 · 文字页保护、系统字体与补书签
 
-            **升级前请退出所有实例，备份原件、转换结果和便携版的整个 `data` 文件夹。** v0.1.4 可能将原文件名中的 `{format}` 或 `{date}` 再次展开。例如转换 `report-{format}.pdf` 时，选择「覆盖」可能替换同目录的 `report-PDF.pdf`。旧版请改用「自动重命名」。升级无法恢复已丢失的文件。
+            **请对照原件检查旧版生成的 HN-B PDF，尤其是图文混排页和后续页。** 部分旧结果可能只有图片，缺少正文。升级不会自动修复旧 PDF。退出程序并备份原件、结果和便携版 `data` 目录后，请将受支持的文档重新转换到新文件。
 
-            - 批处理只展开命名规则中的占位符，保留原文件名中的花括号。选择「覆盖」仍可能替换同名旧结果。
-            - 网页整批下载结束、中断或取消时，程序会尝试清理本次生成的临时 ZIP。旧版遗留的临时包请在退出程序后逐一核对。
-            - Windows 安装器的文件版本与产品版本已补齐。
+            - 遇到不支持的 HN-B 文字模式会停止转换，避免只输出图片。模式 0 暂不支持原生图文混排。
+            - 命令行和批处理在没有指定字体且找不到预设时，会尝试配对已安装的中英文字体。程序不附带字体。
+            - 新增 `add-bookmarks`，可将 CAJ 目录导入已有 PDF 的副本。使用前请核对两份文档的页序。
+            - 批处理在编号文件名被占用时会重新选择编号。队列适配窄窗口，支持键盘选择任务。
 
-            Windows x64 可选便携 ZIP 或安装版 EXE。下载后核对 `SHA256SUMS.txt`。便携版请解压到新目录，双击 `caj2pdf-gui.exe`。v0.1.0 安装版用户请在卸载或升级前将个人文件移出安装目录。
+            Windows 成品提供桌面、网页批处理和命令行。浏览器 WebAssembly 与 Node.js 示例随源码提供，需要单独构建。用过旧示例的用户请重新生成整个 `wasm/pkg/`。
 
-            ## v0.1.5 · Batch filenames and download cleanup
+            Windows x64 可选便携 ZIP 或安装版 EXE。请对照 `SHA256SUMS.txt` 校验下载的文件。便携版请解压到新目录，双击 `caj2pdf-gui.exe`。v0.1.0 安装版用户请在卸载或升级前将个人文件移出安装目录。
 
-            **Close all instances and back up your originals, results and portable `data` folder before upgrading.** In v0.1.4, converting `report-{format}.pdf` with Overwrite could replace a neighboring `report-PDF.pdf`. Use Rename on older versions. Upgrading cannot recover lost files.
+            ## v0.2.0 · Text protection, installed fonts and bookmark import
 
-            - Batch conversion preserves literal `{format}` and `{date}` in source names. Overwrite can still replace existing results of the same name.
-            - Web batch downloads now attempt to remove their temporary ZIP on completion, error or cancellation. Check any leftover archives from older versions individually after closing the app.
-            - The Windows installer now reports file and product versions.
+            **Compare earlier HN-B PDFs with their originals, especially later pages and pages with images.** Some conversions could retain images but omit text. Upgrading cannot restore missing text. Close all instances, back up originals, results and the portable `data` folder, then convert supported documents to new files.
+
+            - Conversion stops on unsupported HN-B text modes. Mode 0 does not support mixed native text and images.
+            - The CLI and batch converter can pair installed CJK and Latin fonts when no explicit fonts or presets are available. Fonts are not bundled.
+            - Use `add-bookmarks` to import a CAJ outline into a copy of an existing PDF. Check that the page order matches first.
+            - Batch jobs retry numbered filenames on conflict. The queue supports narrow windows and keyboard selection.
+
+            The Windows downloads include the desktop, web batch and CLI tools. The WebAssembly and Node.js examples require a separate build from source. Rebuild the entire `wasm/pkg/` directory if you used an earlier example.
 
             Choose the Windows x64 portable ZIP or installer EXE and verify it against `SHA256SUMS.txt`. Extract the ZIP to a new folder and open `caj2pdf-gui.exe`. If you installed v0.1.0, move personal files out of the installation directory before uninstalling or upgrading.
           files: |

@@ -2,7 +2,7 @@
 ; Zero document fonts and zero document samples are included.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.5"
+  #define MyAppVersion "0.2.0"
 #endif
 
 #define MyAppName "caj2pdf-py"

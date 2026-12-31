@@ -1,6 +1,6 @@
 # 上游功能对照与本地验证
 
-本仓以 [rwv/caj2pdf-rust 的提交 `5d5b3e4`](https://github.com/rwv/caj2pdf-rust/tree/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5) 为对照。代码遵循[上游 MIT 许可](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/LICENSE)，版权声明和条款见[本仓 LICENSE](../LICENSE)。以下说明对应开发分支，已发布的 Python 0.1.5 安装包不含这些新增入口。
+本仓以 [rwv/caj2pdf-rust 的提交 `5d5b3e4`](https://github.com/rwv/caj2pdf-rust/tree/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5) 为对照。代码遵循[上游 MIT 许可](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/LICENSE)，版权声明和条款见[本仓 LICENSE](../LICENSE)。v0.2.0 的 Windows 成品提供 Python 命令行、桌面和网页批处理。独立的浏览器 WebAssembly 和 Node.js 示例随源码提供，需要另行构建。
 
 ## 选择入口
 

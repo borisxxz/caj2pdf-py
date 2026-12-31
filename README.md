@@ -4,7 +4,18 @@
 
 项目已完成阶段 0–8 全部里程碑（`0.1.0`），详细进度见 `PROGRESS.md`，面向最终用户的简明使用说明见 `docs/USER_GUIDE.md`。
 
-## v0.1.5 · 批处理文件名与下载保护
+## v0.2.0 · 文字页保护、系统字体与补书签
+
+**请抽查以前转换的 HN-B 文档，尤其是图文混排页和后续页。** 旧版在部分情况下可能只保留图片。请保留原件，核对正文、页数和图片，发现缺字时用受支持的模式重新转换。升级不会自动修复旧 PDF。
+
+- 任一页声明了当前不支持的 HN-B 文字模式时，程序会停止转换。模式 0 仅支持部分纯文字页，暂不支持原生图文混排。
+- 文字页未指定字体且找不到预设时，命令行和批处理会尝试配对已安装的中英文字体。转换前可在「设置」检查已有字体路径。
+- 新增 `add-bookmarks`，可将 CAJ 的目录补到页序一致的 PDF 副本。保存到新文件前请核对页序。
+- 批处理生成编号文件时，若目标被其他任务占用，会重新选择可用编号。窄窗口可在队列下方查看详情，也可用键盘选择任务。
+
+升级前请退出所有实例，备份原件、结果和便携版 `data` 文件夹。便携版请解压到新的可写目录。
+
+### 从 v0.1.4 升级
 
 **升级前请退出所有实例，备份原件、转换结果和便携版的整个 `data` 文件夹。** v0.1.4 可能将原文件名中的 `{format}` 或 `{date}` 再次展开。例如转换 `report-{format}.pdf` 时，选择「覆盖」可能替换同目录的 `report-PDF.pdf`。旧版请改用「自动重命名」。升级无法恢复已丢失的文件。
 
@@ -33,38 +44,40 @@
 
 Windows 64 位用户可直接下载已内置运行环境的便携包，**无需安装 Python**：
 
-- [GitHub 下载页与 SHA256SUMS.txt](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.1.5)
+- [GitHub 便携包、安装程序与 SHA256SUMS.txt](https://github.com/borisxxz/caj2pdf-py/releases/tag/v0.2.0)
 - [CNB 最新版本列表](https://cnb.cool/boris007/caj2pdf-py/-/releases)
-- [v0.1.5 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.1.5/caj2pdf-py-0.1.5-win64-portable.zip)
+- [v0.2.0 便携版](https://cnb.cool/boris007/caj2pdf-py/-/releases/download/v0.2.0/caj2pdf-py-0.2.0-win64-portable.zip)
 
 解压后双击 `caj2pdf-gui.exe` 即可使用，命令行使用 `caj2pdf-py.exe`。便携版数据保存在同级 `.\data` 目录。删除解压文件夹前请先备份需要保留的文件。
 
 下载后可在 PowerShell 中校验文件完整性：
 
 ```powershell
-Get-FileHash .\caj2pdf-py-0.1.5-win64-portable.zip -Algorithm SHA256
+Get-FileHash .\caj2pdf-py-0.2.0-win64-portable.zip -Algorithm SHA256
 ```
 
 将输出中的 `Hash` 与 CNB 发布说明或 GitHub 发布页的 `SHA256SUMS.txt` 中对应便携包的 SHA256 比较。程序未购买商业代码签名证书，Windows SmartScreen 可能提示“未知发布者”，请先核对哈希再决定是否运行。
 
 > **v0.1.0 安装版用户请先备份。** 原版卸载程序会清理安装文件夹。若曾将论文、输出文件或其他个人文件放在其中，请先移到安装目录之外，再卸载或升级。便携版不使用卸载程序。v0.1.1 安装版改为只卸载程序文件，升级时旧版独有文件可能留在目录内。
 
-详细使用、字体配置与排障说明见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)；维护者构建与发布流程见 [docs/RELEASE.md](docs/RELEASE.md)。
+便携包内附 `USER_GUIDE.md`，可离线查阅。源码仓库提供[使用与字体配置指南](https://github.com/borisxxz/caj2pdf-py/blob/v0.2.0/docs/USER_GUIDE.md)和[构建与发布流程](https://github.com/borisxxz/caj2pdf-py/blob/v0.2.0/docs/RELEASE.md)。
 
 转换规则参照开源项目 caj2pdf-rust（MIT 许可）实现；版权声明与 MIT 许可条款见 `LICENSE`。
 本项目不附带任何字体，也不附带任何样例文档。
 
-**文字页转换失败时**，打开「设置」检查字体目录。留空会在需要时依次探测 `CAJ2PDF_FONT_DIRS` 预设、本机 CAJViewer 和[系统字体组合](docs/USER_GUIDE.md#installed-fonts)。手动选择的目录优先，如已迁移机器，请清空旧路径再重试。图像页和普通 PDF 无需配置字体。
+**文字页转换失败时**，打开「设置」检查字体目录。留空会在需要时依次探测 `CAJ2PDF_FONT_DIRS` 预设、本机 CAJViewer 和[系统字体组合](https://github.com/borisxxz/caj2pdf-py/blob/v0.2.0/docs/USER_GUIDE.md#installed-fonts)。手动选择的目录优先，如已迁移机器，请清空旧路径再重试。图像页和普通 PDF 无需配置字体。
 
-## 开发分支新增功能（不含在已发布的 0.1.5 中）
+## Windows 成品与源码入口
 
 对照上游 Rust [`v0.8.1` 的固定提交](https://github.com/rwv/caj2pdf-rust/tree/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5)，保留 Python 的目录解析、PDF 增量写入、桌面和网页批处理、历史记录和重试。Windows、macOS 与 Linux 可自动配对系统字体，项目不随附字体。
 
-除 Python 入口外，开发分支提供[浏览器 WebAssembly 演示](wasm/README.md)和 [Node.js 示例](node/README.md)。两者共用需自行构建的本地模块。遇到 HN-B 和 C8 原生文字页时，浏览器可手动选字体，Node 命令行可用 `--font-cjk` 和 `--font-latin` 指定有权嵌入的本地字体。更新前构建过 `wasm/pkg/` 的用户请重新生成整包。若曾在这两个入口转换带图片的 HN-B 文档，请核对正文，发现缺字时从原件重新转换。详见[上游功能对照和验证方法](docs/UPSTREAM.md)。
+Windows 便携包和安装程序提供桌面、网页批处理和命令行。解压便携包后可在该目录打开 PowerShell，运行 `.\caj2pdf-py.exe add-bookmarks 原稿.caj 无书签.pdf -o 带目录.pdf`。
+
+[浏览器 WebAssembly 演示](https://github.com/borisxxz/caj2pdf-py/tree/v0.2.0/wasm)和 [Node.js 示例](https://github.com/borisxxz/caj2pdf-py/tree/v0.2.0/node)单独随源码提供，Windows 包不包含这两个示例。两者共用需自行构建的本地模块。遇到 HN-B 和 C8 原生文字页时，浏览器可手动选字体，Node 命令行可用 `--font-cjk` 和 `--font-latin` 指定有权嵌入的本地字体。更新前构建过 `wasm/pkg/` 的用户请重新生成整包。详见[上游功能对照和验证方法](https://github.com/borisxxz/caj2pdf-py/blob/v0.2.0/docs/UPSTREAM.md)。
 
 ### 如何使用当前源码
 
-已下载的 0.1.5 便携包不会自动获得开发分支功能。要使用新命令，请准备 Python 3.11 或更高版本和 uv，取得当前 `main` 源码后，在含 `pyproject.toml` 和 `uv.lock` 的目录运行以下命令。首次安装依赖需要联网或预先准备依赖缓存。已有源码环境在更新代码后也请重新执行 `uv sync --locked`。源码版本号暂时仍显示 0.1.5，可用 `git rev-parse HEAD` 核对检出的提交。
+从源码运行时，请准备 Python 3.11 或更高版本和 uv，取得 `v0.2.0` 源码后，在含 `pyproject.toml` 和 `uv.lock` 的目录运行以下命令。首次安装依赖需要联网或预先准备依赖缓存。已有源码环境在更新代码后也请重新执行 `uv sync --locked`。
 
 ```powershell
 uv sync --locked
@@ -93,7 +106,7 @@ uv run python -m caj2pdf_py add-bookmarks 原稿.caj 无书签.pdf -o 带目录.
 - `--ttkn-response-file FILE`：从指定文件读取区分大小写的 32 位十六进制 ASCII TTKN 响应串，用于解密已测量的 TTKN 加密 PDF（不访问网络；拒绝 `-` 与空路径；响应内容不会出现在错误信息中；同步保护该文件不被 `--output` 覆盖）。
 - `-f, --force`：允许覆盖已存在的输出文件（默认拒绝覆盖，含悬空符号链接；即使指定 `--force` 也拒绝覆盖与输入、响应文件或已打开字体相同的文件）。
 
-当前版本为 `0.1.5`，已完成全部 0–8 阶段，支持以下文档格式。
+当前版本为 `0.2.0`，已完成全部 0–8 阶段，支持以下文档格式。
 - **CAJ（`CAJ\0`）文档**：页表与 308 字节 GB18030 目录严格校验、无头 PDF 片段流式扫描与经典 xref 重建、缺失 `/Pages` 树合成（无 `/MediaBox` 时对齐 CAJViewer 使用 Letter `[0 0 612 792]` 兜底）、全部已测量无损损坏修复（`epilogue`、`empty_form`、`orphan`、`catalog_recovery`、`pattern_matrix`、`source_path`、`stream_substitution`、`link_repair` 及跨行前缀/间接 `/Length` 重试），以及 `--allow-damaged` 空白页兜底。
 - **PDF 文档**：结构校验、纯净 PDF 逐字节原样复制、尾部 `WebFastLoad*` 元数据剥离、已测量重复 `/MediaBox` / `stream\r` / 孤立间隙 / 过期 `/Parent` / 目录链表 / 等价透明度资源 / 嵌套空 Form 增量修复，以及基于显式响应串的 **TTKN 加密 PDF** 流式解密。
 - **KDH 文档**：头部签名与版本校验、偏移 `254` 起 6 字节循环异或（`FZHMEI`）按需解码、有界 `startxref`/`%%EOF` 定位与完整 PDF 校验修复。

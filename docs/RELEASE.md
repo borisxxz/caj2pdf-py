@@ -4,7 +4,7 @@
 
 - 仓库：https://cnb.cool/boris007/caj2pdf-py
 - Release 列表：https://cnb.cool/boris007/caj2pdf-py/-/releases
-- 当前 Release：https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.1.5
+- [当前 CNB 版本 v0.2.0](https://cnb.cool/boris007/caj2pdf-py/-/releases/tag/v0.2.0)
 - CNB OpenAPI 规范：https://api.cnb.cool/swagger.json
 
 > **重要**：仓库中的 `.github/workflows/release.yml` 是 GitHub Actions 语法，在 cnb.cool 上不会运行。GitHub 发布成功后按第 5–8 节镜像和回读核验。两站同一标签必须指向同一提交。
@@ -35,7 +35,7 @@ CI 和 Windows 打包使用 Python 3.11、uv 0.10.8 和 `uv.lock`。CI 同步依
 
 ## 2. 准备版本
 
-更新 `pyproject.toml` 中的 `version`，同步 `CHANGELOG.md`、`README.md`、`docs/USER_GUIDE.md`、本页及工作流发布正文中的版本和链接。便携包的 SHA256 只写入 Release 描述，不写进 README / USER_GUIDE，避免文档被打进便携包后出现自引用哈希。
+更新 `pyproject.toml` 中的 `version`，同步 `uv.lock` 的项目版本、`packaging/caj2pdf.iss` 的 `MyAppVersion`、`CHANGELOG.md`、`README.md`、`docs/USER_GUIDE.md`、`docs/UPSTREAM.md`、本页及工作流发布正文中的版本和链接。便携包的 SHA256 只写入 Release 描述，不写进 README / USER_GUIDE，避免文档被打进便携包后出现自引用哈希。
 
 ```bash
 VERSION='x.y.z'
@@ -44,7 +44,7 @@ REPO='boris007/caj2pdf-py'
 
 uv lock --check
 uv run --locked --group packaging pytest -q tests/unit/test_app_version.py tests/unit/test_portable.py
-git add pyproject.toml uv.lock CHANGELOG.md README.md docs/USER_GUIDE.md docs/RELEASE.md packaging/caj2pdf.iss .github/workflows/release.yml
+git add pyproject.toml uv.lock CHANGELOG.md README.md docs/USER_GUIDE.md docs/UPSTREAM.md docs/RELEASE.md packaging/caj2pdf.iss .github/workflows/release.yml
 git commit -m "chore(release): prepare $TAG"
 git tag -a "$TAG" -m "Release $TAG"
 git checkout "$TAG"
@@ -148,12 +148,16 @@ test -n "$TOKEN" || { echo '未找到 CNB 凭据' >&2; exit 1; }
 RELEASE_BODY="$(cat <<EOF
 caj2pdf-py $VERSION — Windows 便携版（无需安装 Python）
 
-## v0.1.5 · 批处理文件名与下载保护
+## v0.2.0 · 文字页保护、系统字体与补书签
 
-**升级前请退出所有实例，备份原件、转换结果和便携版的整个 data 文件夹。** v0.1.4 可能将原文件名中的 {format} 或 {date} 再次展开。例如转换 report-{format}.pdf 时，选择「覆盖」可能替换同目录的 report-PDF.pdf。旧版请改用「自动重命名」。升级无法恢复已丢失的文件。
+**请对照原件检查旧版生成的 HN-B PDF，尤其是图文混排页和后续页。** 部分旧结果可能只有图片，缺少正文。升级不会自动修复旧 PDF。退出程序并备份原件、结果和便携版 data 目录后，请将受支持的文档重新转换到新文件。
 
-- 批处理只展开命名规则中的占位符，保留原文件名中的花括号。选择「覆盖」仍可能替换同名旧结果。
-- 网页整批下载结束、中断或取消时，程序会尝试清理本次生成的临时 ZIP。旧版遗留的临时包请在退出程序后逐一核对。
+- 遇到不支持的 HN-B 文字模式会停止转换，避免只输出图片。模式 0 暂不支持原生图文混排。
+- 命令行和批处理在没有指定字体且找不到预设时，会尝试配对已安装的中英文字体。程序不附带字体。
+- 新增 add-bookmarks，可将 CAJ 目录导入已有 PDF 的副本。使用前请核对两份文档的页序。
+- 批处理在编号文件名被占用时会重新选择编号。队列适配窄窗口，支持键盘选择任务。
+
+Windows 成品提供桌面、网页批处理和命令行。浏览器 WebAssembly 与 Node.js 示例随源码提供，需要单独构建。用过旧示例的用户请重新生成整个 wasm/pkg/。
 
 ## 下载
 - $PORTABLE_NAME
@@ -161,18 +165,22 @@ caj2pdf-py $VERSION — Windows 便携版（无需安装 Python）
 ## 使用
 1. 将便携包解压到新的可写目录。
 2. 双击 caj2pdf-gui.exe 打开桌面窗口。
-3. 命令行使用 caj2pdf-py.exe，例如：caj2pdf-py.exe convert 论文.caj -o 论文.pdf
+3. 命令行可运行 caj2pdf-py.exe convert 论文.caj -o 论文.pdf。
 
-窗口标题、命令行 --version 和启动器属性都能查看版本。数据保存在同级 .\data 目录。请在删除解压文件夹前备份所需文件。
+窗口标题、命令行 --version 和启动器属性都能查看版本。便携版数据保存在同级 .\data 目录。删除文件夹前请备份需要保留的文件。
 
-## v0.1.5 · Batch filenames and download cleanup
+## v0.2.0 · Text protection, installed fonts and bookmark import
 
-**Close all instances and back up your originals, results and portable data folder before upgrading.** In v0.1.4, converting report-{format}.pdf with Overwrite could replace a neighboring report-PDF.pdf. Use Rename on older versions. Upgrading cannot recover lost files.
+**Compare earlier HN-B PDFs with their originals, especially later pages and pages with images.** Some conversions could retain images but omit text. Upgrading cannot restore missing text. Close all instances, back up originals, results and portable data, then convert supported documents to new files.
 
-- Batch conversion preserves literal {format} and {date} in source names. Overwrite can still replace existing results of the same name.
-- Web batch downloads now attempt to remove their temporary ZIP on completion, error or cancellation. Check any leftover archives from older versions individually after closing the app.
+- Conversion stops on unsupported HN-B text modes. Mode 0 does not support mixed native text and images.
+- The CLI and batch converter can pair installed CJK and Latin fonts when no explicit fonts or presets are available. Fonts are not bundled.
+- Use add-bookmarks to import a CAJ outline into a copy of an existing PDF. Check that the page order matches first.
+- Batch jobs retry numbered filenames on conflict. The queue supports narrow windows and keyboard selection.
 
-Verify the ZIP against the digest below, extract it to a new directory and open caj2pdf-gui.exe. Check the version in the title or launcher properties. For native text pages, check the font path in Settings, save and retry. Fonts are not bundled.
+The Windows downloads include the desktop, web batch and CLI tools. The WebAssembly and Node.js examples require a separate build from source. Rebuild the entire wasm/pkg/ directory if you used an earlier example.
+
+Verify the ZIP against the digest below, extract it to a new directory and open caj2pdf-gui.exe. Check the version in the title or launcher properties.
 
 ## SHA256
 $PORTABLE_SHA256  $PORTABLE_NAME
