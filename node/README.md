@@ -59,4 +59,6 @@ console.log(info.pageCount, report.pagesConverted, report.bookmarksWritten);
 node --test node/test.mjs
 ```
 
-测试使用内存生成的双页 CAJ 和本地临时目录，覆盖文件、描述符、Blob、流、书签、字节上限、取消、同名冲突及命令行。已装好 Python 开发依赖时，执行 `python -m pytest -q -rs tests/unit/test_node_native.py`，确认实际执行了 HN-B、C8 混排页图文提取、缺字体和不支持模式拦截，以及 CAJ、HN-A 的三级书签和跳转页检查。无需样本库、用户文档或网络。
+测试使用内存生成的双页 CAJ 和本地临时目录，覆盖文件、描述符、Blob、流、书签、字节上限、取消、同名冲突及命令行。
+
+已装好 Python 开发依赖时，在仓库根目录执行 `python wasm/verify.py`，按 [CI 的方式](../wasm/README.md#按-ci-的方式验证)检查完整生成包并运行三组测试。跨语言测试会核对 HN-B、C8 混排页图文提取、缺字体和不支持模式拦截，以及 CAJ、HN-A 的三级书签和跳转页。跳过测试也会返回非零退出码。测试无需样本库、用户文档或网络。

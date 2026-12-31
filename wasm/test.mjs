@@ -1,10 +1,49 @@
 // Synthetic input only. See caj2pdf-rust v0.8.1 js/test/helpers.mjs for the CAJ layout.
 import assert from "node:assert/strict";
+import { lstat, readdir, readFile } from "node:fs/promises";
 import test from "node:test";
+import * as browser from "./pkg/browser.mjs";
 import { convert, HNB_TEXT_GUARD, inspect, loadModule, NATIVE_FONT_PREFLIGHT } from "./pkg/node.mjs";
 import { checkHeaders, limit, selection } from "./selection.mjs";
 
 const engine = await loadModule();
+
+test("the offline package has both adapters, their types and only the current Worker", async () => {
+  const pkg = new URL("./pkg/", import.meta.url);
+  const worker = "internal/worker-preflight-v2.mjs";
+  const files = [
+    "LICENSE", "caj2pdf_wasm.wasm",
+    "browser.mjs", "browser.d.mts", "node.mjs", "node.d.mts", "io.mjs", "io.d.mts",
+    "internal/run.mjs", "internal/spool-write.mjs", worker,
+  ];
+  const entries = await readdir(pkg, { recursive: true });
+  const paths = entries.map(path => path.replaceAll("\\", "/"));
+  assert.deepEqual(paths.sort(), ["internal", ...files].sort());
+  for (const file of files) {
+    const info = await lstat(new URL(file, pkg));
+    assert.ok(info.isFile() && info.size > 0, `missing or empty package file: ${file}`);
+  }
+  for (const name of ["browser", "node"]) {
+    const adapter = await readFile(new URL(`${name}.mjs`, pkg), "utf8");
+    assert.ok(adapter.includes(`./${worker}`), `${name} adapter uses an outdated Worker`);
+    const types = await readFile(new URL(`${name}.d.mts`, pkg), "utf8");
+    assert.match(types, /NATIVE_FONT_PREFLIGHT: true/);
+    assert.match(types, /HNB_TEXT_GUARD: 2/);
+  }
+  assert.equal(browser.NATIVE_FONT_PREFLIGHT, true);
+  assert.equal(browser.HNB_TEXT_GUARD, 2);
+});
+
+test("the browser loader compiles the local WASM without an HTTP server", async () => {
+  const bytes = await readFile(new URL("./pkg/caj2pdf_wasm.wasm", import.meta.url));
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/wasm" }));
+  try {
+    const module = await browser.loadModule(url);
+    assert.deepEqual(WebAssembly.Module.exports(module), WebAssembly.Module.exports(engine));
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+});
 
 test("fonts are opt-in, paired, size-limited and never read by selection", () => {
   const file = { size: 64 };
@@ -72,7 +111,7 @@ test("the local Rust WebAssembly exports both operations and the native font pro
   for (const symbol of [
     "caj2pdf_inspect", "caj2pdf_convert", "caj2pdf_native_font_mode", "caj2pdf_hnb_text_guard",
   ]) {
-    assert.ok(names.includes(symbol));
+    assert.ok(names.includes(symbol), `Missing WASM export ${symbol}. Rebuild the entire wasm/pkg.`);
   }
 });
 

@@ -46,6 +46,18 @@ node --test node/test.mjs
 
 可用 `CARGO_HOME` 选择已缓存依赖的目录。相对路径从启动脚本的工作目录解析。构建时将 Rust 错误位置中的缓存目录映射为 `/cargo`，避免在模块中留下本机用户名。脚本仅为 Cargo 子进程设置 `CARGO_ENCODED_RUSTFLAGS`，保留已有同名变量或 `RUSTFLAGS` 中的参数。需要额外的编译参数时请用这两个环境变量之一传入，Cargo 配置文件的 `rustflags` 优先级较低。比较两次产物时请保持工具链、目标和参数一致。
 
+## 按 CI 的方式验证
+
+在仓库根目录生成 `wasm/pkg/` 后，使用 Node.js 22 或更新版本及装好 Python 开发依赖的环境运行以下命令。
+
+```sh
+python wasm/verify.py
+```
+
+[验证脚本](verify.py)依次运行 `wasm/test.mjs`、`node/test.mjs` 和 `tests/unit/test_node_native.py`，保留各组的测试输出，并检查临时 JUnit 报告。缺少依赖、空测试文件、跳过、待办或失败都会让命令以非零状态退出。第一组还会核对整套生成包，包括浏览器和 Node 入口、类型声明、Worker 和许可证。
+
+[GitHub CI](../.github/workflows/ci.yml) 中的 `wasm-node` 任务分别使用 Ubuntu 和 Node 22、Windows 和 Node 24。两边都从源码构建。工作流中 `uv` 的 `--offline` 只约束 Python 依赖解析，首次构建仍会下载固定源码和 Cargo 依赖。完全断网时请先按上节的 `--offline --archive` 命令构建。浏览器的选文件、取消和下载仍需通过本地页面验证。
+
 ## 复用浏览器接口
 
 在与 `pkg/` 同级的浏览器模块中使用下列接口。调用方提供 `File` 或 `Blob` 输入和可写流，负责关闭流并在失败时丢弃未完成的输出。每次检查或转换会创建独立 Worker，可以传入 `AbortSignal` 取消。

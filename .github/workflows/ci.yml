@@ -59,3 +59,46 @@ jobs:
 
       - name: Fast test suite (pytest)
         run: uv run --locked pytest -q
+
+  wasm-node:
+    name: WASM and Node ${{ matrix.node }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: "22"
+          - os: windows-latest
+            node: "24"
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.10.8"
+
+      - name: Install Python 3.11 and locked test dependencies
+        run: uv sync --locked --python 3.11
+
+      - name: Install Rust with the WebAssembly target
+        run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal --target wasm32-unknown-unknown
+
+      - name: Build the pinned WASM and offline adapters from source
+        run: uv run --locked --offline python wasm/build.py
+
+      - name: Test the WASM package, Node API and native text conversion
+        run: uv run --locked --offline python wasm/verify.py

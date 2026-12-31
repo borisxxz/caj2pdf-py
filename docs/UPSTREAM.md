@@ -42,7 +42,9 @@ Python 本身不依赖 Node 或 Rust。后两种入口的第一次构建可能�
 python -m pytest -q tests/unit/test_cli.py tests/unit/test_system_fonts.py
 ```
 
-[常规 CI](../.github/workflows/ci.yml)只检查字体和样本文件、运行 Ruff、mypy 与默认 Python 测试，不会自动下载 Rust 源码、编译 WASM 或运行需要生成文件的测试。若修改了浏览器或 Node.js 入口，请按 [WASM 构建说明](../wasm/README.md)生成 `wasm/pkg/`，再用 Node.js 22 或更高版本分别执行以下测试。
+[GitHub CI](../.github/workflows/ci.yml) 在拉取请求和向 `main`、`master` 推送时运行。原有 Python 任务继续检查字体和样本、Ruff、mypy 与默认测试。独立的 `wasm-node` 任务在 Ubuntu 搭配 Node.js 22、Windows 搭配 Node.js 24，从固定源码构建 `wasm/pkg/`，再检查生成包并运行三组测试。构建需要访问上游归档及 Cargo 依赖源，测试使用本地合成数据。
+
+本地复核时，先按 [WASM 构建说明](../wasm/README.md)生成完整目录。装好 Python 开发依赖和 Node.js 22 或更高版本后，从仓库根目录运行 `python wasm/verify.py`。该入口与 CI 相同，会检查测试报告。缺少依赖、没有实际测试、跳过或失败都会返回非零退出码。排查单组问题时可以分别运行下面的命令。
 
 ```sh
 node --test wasm/test.mjs
@@ -50,10 +52,10 @@ node --test node/test.mjs
 python -m pytest -q -rs tests/unit/test_node_native.py
 ```
 
-最后一项参考上游 [HN-B 图文混排样例](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/js/test/hnc8-fixtures.mjs#L243-L264)，使用合成 JPEG 和[几何字体生成器](../tests/unit/_font_fixture.py)检查 HN-B、C8 的图文输出。用 pypdf 和 PDFium 核对可提取的「A中」，再检查 JPEG 原始字节和五页 CAJ、HN-A 的三级书签及目标页。缺少 Node.js 或本地 WASM 产物时该项会跳过。
+最后一项参考上游 [HN-B 图文混排样例](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/js/test/hnc8-fixtures.mjs#L243-L264)，使用合成 JPEG 和[几何字体生成器](../tests/unit/_font_fixture.py)检查 HN-B、C8 的图文输出。用 pypdf 和 PDFium 核对可提取的「A中」，再检查 JPEG 原始字节和五页 CAJ、HN-A 的三级书签及目标页。直接运行 pytest 时，缺少 Node.js 或 WASM 产物仍会跳过该组，便于只开发 Python 入口。
 
 Python 的输出选项沿用[上游允许以连字符开头的显式路径](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/crates/caj2pdf-cli/src/command.rs)，Node 示例的位置参数可用 `--` 或 `./` 前缀消除歧义。
 
-浏览器演示使用 `wasm/index.html`，请通过仅绑定到本机的静态服务访问。手动检查选择合成 CAJ、查看页数和书签、转换、下载及取消操作。用独立 PDF 阅读器确认下载结果。仅通过 Python CI 无法确认这两个入口或浏览器交互。
+CI 会在 Node 中通过本地 Blob URL 调用浏览器适配器编译 WASM，并与 Node 入口核对导出接口。浏览器交互仍需单独验证。请通过仅绑定到本机的静态服务访问 `wasm/index.html`，检查选择合成 CAJ、查看页数和书签、转换、下载及取消操作。用独立 PDF 阅读器确认下载结果。
 
 对比 PDF 时先核对页数、尺寸、目录、文字与图像，再按具体格式核对字节。正常 PDF 直通测试要求保留原始字节，修复或重新生成的 PDF 允许内部对象布局有差异。上述测试无法覆盖任意私人文档、系统字体组合及所有操作系统。
