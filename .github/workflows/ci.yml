@@ -58,7 +58,7 @@ jobs:
         run: uv run --locked mypy
 
       - name: Fast test suite (pytest)
-        run: uv run --locked pytest -q
+        run: uv run --locked pytest -q -rfEs
 
   wasm-node:
     name: WASM and Node ${{ matrix.node }} (${{ matrix.os }})

@@ -44,7 +44,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --locked --group packaging mypy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --locked --group packaging pytest -q
+          uv run --locked --group packaging pytest -q -rfEs
 
       - name: Build Windows portable ZIP and Inno Setup installer
         shell: pwsh

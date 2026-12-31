@@ -42,7 +42,9 @@ Python 本身不依赖 Node 或 Rust。后两种入口的第一次构建可能�
 python -m pytest -q tests/unit/test_cli.py tests/unit/test_system_fonts.py
 ```
 
-[GitHub CI](../.github/workflows/ci.yml) 在拉取请求和向 `main`、`master` 推送时运行。原有 Python 任务继续检查字体和样本、Ruff、mypy 与默认测试。独立的 `wasm-node` 任务在 Ubuntu 搭配 Node.js 22、Windows 搭配 Node.js 24，从固定源码构建 `wasm/pkg/`，再检查生成包并运行三组测试。构建需要访问上游归档及 Cargo 依赖源，测试使用本地合成数据。
+[GitHub CI](../.github/workflows/ci.yml) 在拉取请求和向 `main`、`master` 推送时运行。Python 任务检查字体和样本，并运行 Ruff、mypy 与默认测试。普通 CI 和 Windows 打包任务均用 `pytest -q -rfEs` 运行默认测试。日志末尾保留失败和报错摘要，若有跳过项，`SKIPPED` 行还会列出跳过位置、数量和原因。
+
+独立的 `wasm-node` 任务在 Ubuntu 搭配 Node.js 22、Windows 搭配 Node.js 24，从固定源码构建 `wasm/pkg/`，再检查生成包并运行三组测试。构建需要访问上游归档及 Cargo 依赖源，测试使用本地合成数据。
 
 本地复核时，先按 [WASM 构建说明](../wasm/README.md)生成完整目录。装好 Python 开发依赖和 Node.js 22 或更高版本后，从仓库根目录运行 `python wasm/verify.py`。该入口与 CI 相同，会检查测试报告。缺少依赖、没有实际测试、跳过或失败都会返回非零退出码。排查单组问题时可以分别运行下面的命令。
 

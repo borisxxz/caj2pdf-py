@@ -64,9 +64,11 @@ git tag -d "$TAG"
 uv sync --locked --group packaging
 uv run --locked --group packaging ruff check .
 uv run --locked --group packaging mypy
-uv run --locked --group packaging pytest -q
+uv run --locked --group packaging pytest -q -rfEs
 powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Clean -SkipInstaller
 ```
+
+若默认测试有跳过项，请在日志末尾查看 `SKIPPED` 行。方括号中的数字是同一位置、同一原因的跳过数量。`deselected` 统计的是被筛选条件排除的用例。没有生成 `wasm/pkg/` 时，普通 Python 任务会跳过跨语言用例，发布前请核对同一提交的 `wasm-node` 任务是否实际运行了这些用例。
 
 构建产物位于 `dist/`：
 
