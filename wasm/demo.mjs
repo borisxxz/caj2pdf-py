@@ -111,6 +111,13 @@ async function run(inspectOnly) {
   } catch (error) {
     if (options.signal.aborted) {
       status.textContent = "操作已取消。";
+    } else if (error.message === "Outdated wasm/pkg") {
+      status.textContent = "转换器版本不一致。请重新构建完整的 wasm/pkg，并刷新页面。";
+    } else if (error.code === "HNC8" && error.message.endsWith("unsupported HN-B native text mode")) {
+      status.textContent = "暂不支持此 HN-B 文档的文字模式。为避免丢失文字，已停止转换。请用原阅读器查看。";
+    } else if (error.code === "HNC8" &&
+               error.message.endsWith("unverified HN-B mode-0 image composition")) {
+      status.textContent = "暂不支持 HN-B 模式 0 的图文混排页。请保留原件，用原阅读器查看。";
     } else {
       status.textContent = `处理失败 · ${error.message}`;
       if (!inspectOnly && /font|glyph|TrueType|OpenType/i.test(error.message)) {
@@ -163,7 +170,9 @@ window.addEventListener("pagehide", () => { controller?.abort(); resetFonts(); d
 window.addEventListener("pageshow", event => { if (event.persisted) selected(); });
 try {
   api = await import("./pkg/browser.mjs");
-  if (api.NATIVE_FONT_PREFLIGHT !== true) throw new Error("Outdated wasm/pkg");
+  if (api.NATIVE_FONT_PREFLIGHT !== true || api.HNB_TEXT_GUARD !== 2) {
+    throw new Error("Outdated wasm/pkg");
+  }
   engine = await api.loadModule();
   selected();
 } catch {

@@ -1,7 +1,7 @@
 // Synthetic input only. See caj2pdf-rust v0.8.1 js/test/helpers.mjs for the CAJ layout.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { convert, inspect, loadModule, NATIVE_FONT_PREFLIGHT } from "./pkg/node.mjs";
+import { convert, HNB_TEXT_GUARD, inspect, loadModule, NATIVE_FONT_PREFLIGHT } from "./pkg/node.mjs";
 import { checkHeaders, limit, selection } from "./selection.mjs";
 
 const engine = await loadModule();
@@ -67,9 +67,42 @@ async function render(source, options) {
 test("the local Rust WebAssembly exports both operations and the native font probe", () => {
   assert.ok(engine instanceof WebAssembly.Module);
   assert.equal(NATIVE_FONT_PREFLIGHT, true);
+  assert.equal(HNB_TEXT_GUARD, 2);
   const names = WebAssembly.Module.exports(engine).map(item => item.name);
-  for (const symbol of ["caj2pdf_inspect", "caj2pdf_convert", "caj2pdf_native_font_mode"]) {
+  for (const symbol of [
+    "caj2pdf_inspect", "caj2pdf_convert", "caj2pdf_native_font_mode", "caj2pdf_hnb_text_guard",
+  ]) {
     assert.ok(names.includes(symbol));
+  }
+});
+
+test("the Worker refuses a module without the HN-B text guard", async () => {
+  const empty = new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+  await assert.rejects(inspect(empty, documentBlob()), /Outdated wasm\/pkg/);
+});
+
+test("unknown HN-B text modes on a later page fail before any sink calls", async () => {
+  const bytes = Buffer.alloc(272);
+  bytes.write("HN");
+  bytes.writeUInt32LE(0xc8, 4);
+  bytes.writeUInt32LE(0xc8, 136);
+  bytes.writeUInt32LE(2, 144);
+  bytes.writeUInt32LE(256, 216); // First row has no text.
+  bytes.writeUInt32LE(256, 236);
+  bytes.writeUInt32LE(16, 240);
+  [0x8001, 60, 0x8002, 0x1084, 30, 0xd6d0, 0x8004, 39]
+    .forEach((word, i) => bytes.writeUInt16LE(word, 256 + 2 * i));
+  const sink = {
+    async writeChunk() { assert.fail("unexpected write"); },
+    async flush() { assert.fail("unexpected flush"); },
+  };
+  const font = new Blob(["font data must not be needed to reject this mode"]);
+  for (const mode of [1, 3, 0xffffffff]) {
+    bytes.writeUInt32LE(mode, 148);
+    for (const fonts of [false, { cjk: font, latin: font }]) {
+      await assert.rejects(convert(engine, new Blob([bytes]), sink, { format: "hn", hnc8: { fonts } }),
+        { code: "HNC8", message: /unsupported HN-B native text mode/ });
+    }
   }
 });
 

@@ -52,6 +52,7 @@ from ..qm import CONTEXT_COUNT, ContextBank
 from .appinfo import ApplicationInfoReport, application_info_report
 from .container import Header, Hnc8Reader, ImageRecord, PageRecord, Variant
 from .jpeg import JpegColor, JpegInfo, read_type2_jpeg_info
+from .native_page import admits_native_mode
 from .outline import OutlineReport, visit_bookmarks
 from .placement import (
     EmpiricalPageGeometry,
@@ -225,15 +226,6 @@ class _XyzOutlineSink(BookmarkVisitor):
         self._document.add_bookmark_with_view(bookmark, BookmarkView.XYZ)
 
 
-def _admits_native_mode(header: Header) -> bool:
-    """`native_page::admits_native_mode` (`native_page.rs:178-184`)."""
-    if header.variant is Variant.C8:
-        return header.native_mode == 2
-    if header.variant is Variant.HN_B:
-        return header.native_mode in (0, 2)
-    return False
-
-
 def uses_native_text(
     source: RangedSource,
     limits: Limits | None = None,
@@ -254,7 +246,10 @@ def uses_native_text(
         return False
 
     header = reader.header
-    if not _admits_native_mode(header):
+    # HN-B image composition never reads text records. Walk the page index
+    # even for unknown modes so JPEG-only files still work without losing text.
+    native_mode = admits_native_mode(header)
+    if header.variant is not Variant.HN_B and not native_mode:
         return False
 
     while True:
@@ -272,6 +267,10 @@ def uses_native_text(
         if page.text.length == 0:
             continue
         if header.variant is Variant.HN_B:
+            if not native_mode:
+                raise _At.for_page(header, page).locate(
+                    Hnc8Stage.PREFLIGHT, _unsupported_unlocated("unsupported HN-B native text mode")
+                )
             return True
         try:
             st = inspect_text(reader)
@@ -407,6 +406,11 @@ def convert_source_pages_pdf(
             break
 
         page_at = _At.for_page(header, page)
+        if header.variant is Variant.HN_B and page.text.length:
+            raise page_at.locate(
+                Hnc8Stage.PREFLIGHT,
+                _unsupported_unlocated("image-only output would omit HN-B text"),
+            )
         if page.image_count == 0:
             if header.variant is not Variant.HN_B:
                 raise page_at.locate(

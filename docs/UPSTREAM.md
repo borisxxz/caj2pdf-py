@@ -24,7 +24,11 @@ Python 本身不依赖 Node 或 Rust。后两种入口的第一次构建可能�
 
 三个入口均不附送或自动下载字体。Python 兼容参数 `--no-bundled-fonts`，禁用本机自动配对请用 `--no-system-fonts`。浏览器和 Node.js 的底层接口按[上游 JS 适配器](https://github.com/rwv/caj2pdf-rust/tree/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/js)构建，去除了自动字体包加载逻辑。
 
-旧版离线构建移除[自动字体加载](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/js/internal/worker.mjs#L165-L179)时也移除了原生文字检测，部分 HN-B 图文页会仅保留图片。当前构建保留[上游 WASM 的文字检测接口](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/crates/caj2pdf-wasm/src/bridge.rs#L503-L531)。检测到原生文字且未给字体时拒绝写入，Node.js 命令行可传入 `--font-cjk FILE --font-latin FILE`。重新构建后两个入口都使用 `internal/worker-preflight.mjs`，旧生成包需要整体更新。
+旧版离线构建移除[自动字体加载](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/js/internal/worker.mjs#L165-L179)时也移除了原生文字检测，部分 HN-B 图文页会仅保留图片。当前构建保留[上游 WASM 的文字检测接口](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/crates/caj2pdf-wasm/src/bridge.rs#L503-L531)。检测到原生文字且未给字体时拒绝写入，Node.js 命令行可传入 `--font-cjk FILE --font-latin FILE`。直接调用 Python 的 `convert()` 时需通过 `ConvertOptions.fonts` 提供字体。Python 命令行仍可自动配对。
+
+上游[原生文字检测](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/crates/caj2pdf-core/src/hnc8/compose/route.rs#L32-L67)会跳过模式 0、2 以外的 HN-B 文档。本仓的 Python 实现和 WASM 构建还会检查这些文档的页面索引。纯图片页可继续转换，任一页声明了文字记录就停止，避免静默丢字。模式 0 可处理部分纯文字页，暂不支持原生图文混排。
+
+[构建脚本](../wasm/build.py)只对校验后解包的临时副本调整上述 Rust 检测逻辑和 `bridge.rs` 接口。生成的两个 JS 入口都使用 `internal/worker-preflight-v2.mjs`，Worker 会检查 WASM 是否包含相应保护。请整套更新生成包，旧结果缺字时请保留原件并重新转换。
 
 处理 HN-B 或 C8 原生文字页时，先在浏览器选择文档，再展开“HN-B / C8 文字页字体”，选择有权嵌入 PDF 的中日韩和拉丁字体。切换文档会清空字体选择。演示页的 TTC 文件使用第一个字体。需要指定其他集合索引时，可在编程接口的 `hnc8.fonts` 中传入[带有 `face` 的字体对象](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/js/io.d.mts#L166-L192)。不同字体的字符覆盖和排版可能不同，详见 [WebAssembly 说明](../wasm/README.md)。
 
@@ -46,7 +50,9 @@ node --test node/test.mjs
 python -m pytest -q -rs tests/unit/test_node_native.py
 ```
 
-最后一项参考上游 [HN-B 图文混排样例](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/js/test/hnc8-fixtures.mjs#L243-L264)，使用本仓合成 JPEG 和[几何字体生成器](../tests/unit/_font_fixture.py)验证一张图片及两个可提取的字母 A。缺少 Node.js 或本地 WASM 产物时该项会跳过。Python 的输出选项沿用[上游允许以连字符开头的显式路径](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/crates/caj2pdf-cli/src/command.rs)，Node 示例的位置参数可用 `--` 或 `./` 前缀消除歧义。
+最后一项参考上游 [HN-B 图文混排样例](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/js/test/hnc8-fixtures.mjs#L243-L264)，使用合成 JPEG 和[几何字体生成器](../tests/unit/_font_fixture.py)检查 HN-B、C8 的图文输出。用 pypdf 和 PDFium 核对可提取的「A中」，再检查 JPEG 原始字节和五页 CAJ、HN-A 的三级书签及目标页。缺少 Node.js 或本地 WASM 产物时该项会跳过。
+
+Python 的输出选项沿用[上游允许以连字符开头的显式路径](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/crates/caj2pdf-cli/src/command.rs)，Node 示例的位置参数可用 `--` 或 `./` 前缀消除歧义。
 
 浏览器演示使用 `wasm/index.html`，请通过仅绑定到本机的静态服务访问。手动检查选择合成 CAJ、查看页数和书签、转换、下载及取消操作。用独立 PDF 阅读器确认下载结果。仅通过 Python CI 无法确认这两个入口或浏览器交互。
 

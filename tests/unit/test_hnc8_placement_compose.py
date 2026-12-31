@@ -157,25 +157,30 @@ def _build_hna_container(
     return bytes(buf)
 
 
-def _build_hnb_container(pages: list[list[tuple[int, bytes]]]) -> bytes:
+def _build_hnb_container(
+    pages: list[list[tuple[int, bytes]]], *, mode: int = 0, texts: list[bytes] | None = None
+) -> bytes:
     """An HN-B container with 20-byte page rows (the word at 0x88 selects them, as
     `test_inspect.hn_b` does)."""
     buf = bytearray(0xD8)
     buf[0:8] = b"HN\0\0\xc8\0\0\0"
     put_u32(buf, 0x88, 0xC8)
     put_u32(buf, 0x90, len(pages))
+    put_u32(buf, 0x94, mode)
     buf[0xAC:0xB0] = struct.pack("<HH", 600, 800)
     page_index_offset = 0xD8
     buf += bytearray(20 * len(pages))
     for idx, images in enumerate(pages):
         text_offset = len(buf)
+        text = texts[idx] if texts else b""
+        buf += text
         for rec_type, payload in images:
             desc_offset = len(buf)
             buf += struct.pack("<iii", rec_type, desc_offset + 12, len(payload))
             buf += payload
         row_at = page_index_offset + 20 * idx
         put_u32(buf, row_at, text_offset)
-        put_u32(buf, row_at + 4, 0)
+        put_u32(buf, row_at + 4, len(text))
         buf[row_at + 8 : row_at + 10] = struct.pack("<H", len(images))
     return bytes(buf)
 
@@ -363,6 +368,27 @@ def test_marked_d300_and_repeated_descriptor_groups_produce_identical_pdf() -> N
         convert_source_pages_pdf(BytesSource(doc_conflict), bad_sink)
     assert err.value.context.stage is Hnc8Stage.HEADERS  # type: ignore[attr-defined]
     assert b"/Subtype /Image" not in bad_sink.getvalue()
+
+
+@pytest.mark.parametrize("mode", [0, 2, 1, 3, 0xFFFFFFFF])
+def test_hnb_text_after_an_image_only_page_is_never_dropped(mode: int) -> None:
+    pages = [[(2, base_jpeg(1))]] * 2
+    image_only = _build_hnb_container(pages, mode=mode)
+    assert convert(BytesSource(image_only), io.BytesIO()).images.jpeg == 2
+
+    text = struct.pack("<8H", 0x8001, 60, 0x8002, 0x1084, 30, 0xD6D0, 0x8004, 39)
+    mixed = _build_hnb_container(pages, mode=mode, texts=[b"", text])
+    out = io.BytesIO()
+    if mode in (0, 2):
+        with pytest.raises(MalformedError, match="requires explicit fonts"):
+            convert(BytesSource(mixed), out)
+    else:
+        with pytest.raises(UnsupportedFormatError, match="HN-B native text mode") as exc:
+            convert(BytesSource(mixed), out)
+        assert exc.value.context.page == 2
+    assert not out.getvalue()
+    with pytest.raises(UnsupportedFormatError, match="would omit HN-B text"):
+        convert_source_pages_pdf(BytesSource(mixed), io.BytesIO())
 
 
 def test_hnb_sparse_rows_and_complete_pages_refusal() -> None:

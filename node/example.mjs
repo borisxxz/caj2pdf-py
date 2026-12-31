@@ -48,6 +48,9 @@ async function run(api, wasm, { input, output, includeBookmarks, fonts }, signal
 }
 
 function diagnostic(error, args) {
+  if (error.message === "Outdated wasm/pkg") {
+    return "转换器版本不一致，请重新构建完整的 wasm/pkg。";
+  }
   // A relative stat() request can be reported as an absolute path on Windows.
   const matches = file => typeof error.path === "string" && resolve(error.path) === resolve(file);
   switch (error.code) {
@@ -64,6 +67,12 @@ function diagnostic(error, args) {
       }
       return "找不到目录，请检查输出和临时目录。";
     case "HNC8":
+      if (error.message.endsWith("unsupported HN-B native text mode")) {
+        return "暂不支持此 HN-B 文档的文字模式。为避免丢失文字，已停止转换。请用原阅读器查看。";
+      }
+      if (error.message.endsWith("unverified HN-B mode-0 image composition")) {
+        return "暂不支持 HN-B 模式 0 的图文混排页。请保留原件，用原阅读器查看（HNC8）。";
+      }
       if (!args.fonts && /requires explicit local fonts/.test(error.message)) {
         return "文档含原生文字。请同时指定 --font-cjk 和 --font-latin，避免转换时丢失文字。";
       }

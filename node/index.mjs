@@ -6,7 +6,7 @@ import * as runtime from "../wasm/pkg/node.mjs";
 
 export * from "../wasm/pkg/node.mjs";
 
-if (runtime.NATIVE_FONT_PREFLIGHT !== true) {
+if (runtime.NATIVE_FONT_PREFLIGHT !== true || runtime.HNB_TEXT_GUARD !== 2) {
   throw new Error("Rebuild wasm/pkg to enable native C8/HN-B font preflight");
 }
 const { checkAbort, convert, convertReadable } = runtime;

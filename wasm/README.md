@@ -16,13 +16,15 @@ python -m http.server 8000 --bind 127.0.0.1 --directory wasm
 
 ## HN-B 和 C8 文字页
 
-**旧构建用户请重新生成整份 `wasm/pkg/`。** 旧版在没有字体的情况下转换部分 HN-B 图文页时，可能保留图片却漏掉文字。请在干净检出中构建，整套更新静态目录并刷新页面。先前生成的 PDF 需要自行核对正文，缺失时请从原件重新转换。
+**旧构建用户请重新生成整份 `wasm/pkg/`。** 旧版转换部分 HN-B 图文页时，可能保留图片却漏掉文字。即使已有 `worker-preflight.mjs`，也需要更新。请在干净检出中构建，整套更新静态目录并刷新页面。先前生成的 PDF 需要自行核对正文，缺失时请保留原件并重新转换。
 
 普通 PDF、CAJ 和图像页可直接转换。遇到需要字体的文字页时，先选文档，再展开「HN-B / C8 文字页字体」，分别选择有权嵌入 PDF 的中日韩字体和拉丁字体。两项可以选同一文件。支持 TTF、OTF 和 TTC 的第一个字体。两个选择框分别计入大小上限。缺少字形、特殊符号映射或字体格式不受支持时仍可能失败。
 
 页面只在点击转换后读取所选字体，不扫描本机、不缓存、不上传。只选一项时仍可查看文档信息，需补选另一项或点击「清空字体」才能转换。换文档会清空字体并撤销旧下载链接。取消文件选择保留原来的设置。使用 Tab 在控件间移动，按 Enter 或空格展开字体设置。
 
-浏览器和 Node.js 共用[上游的文字页检测逻辑](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/crates/caj2pdf-core/src/hnc8/compose/route.rs#L32-L67)。检测到需要原生文字的页面而没有字体时，转换在写入前返回 `HNC8`。即使显式传入 `hnc8: { fonts: false }` 也会执行检查。遇到文件读取失败或检测无法完成时请核对原件及构建目录。底层接口调用者仍需在任意转换错误后丢弃未完成的输出。
+浏览器和 Node.js 共用[上游的文字页检测逻辑](https://github.com/rwv/caj2pdf-rust/blob/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5/crates/caj2pdf-core/src/hnc8/compose/route.rs#L32-L67)及[本仓构建脚本](build.py)添加的检查。检测到需要原生文字的页面而没有字体时，转换在写入前返回 `HNC8`。即使显式传入 `hnc8: { fonts: false }` 也会执行检查。遇到文件读取失败或检测无法完成时请核对原件及构建目录。底层接口调用者仍需在任意转换错误后丢弃未完成的输出。
+
+HN-B 模式 2 支持已验证的图文混排。模式 0 支持部分纯文字页，遇到原生图文混排时会停止转换。其他模式只要有一页声明了文字记录，也会停止转换，避免遗漏正文。纯图片文档仍按图片格式检查。遇到不支持的文字模式时，更换字体无法解决，请用原阅读器查看。
 
 ## 离线构建
 
@@ -37,7 +39,12 @@ python -m http.server 8000 --bind 127.0.0.1 --directory wasm
 ```sh
 python wasm/build.py --offline --archive ../caj2pdf-rust.tar.gz
 node --test wasm/test.mjs
+node --test node/test.mjs
 ```
+
+构建脚本只修改通过校验后解包的临时副本。它对上游 Rust 的 HN-B 文字检测和 WASM 接口加了保护，生成的两个 JS 入口均使用 `internal/worker-preflight-v2.mjs`。旧 WASM 无法通过该 Worker 的版本检查。
+
+可用 `CARGO_HOME` 选择已缓存依赖的目录。相对路径从启动脚本的工作目录解析。构建时将 Rust 错误位置中的缓存目录映射为 `/cargo`，避免在模块中留下本机用户名。脚本仅为 Cargo 子进程设置 `CARGO_ENCODED_RUSTFLAGS`，保留已有同名变量或 `RUSTFLAGS` 中的参数。需要额外的编译参数时请用这两个环境变量之一传入，Cargo 配置文件的 `rustflags` 优先级较低。比较两次产物时请保持工具链、目标和参数一致。
 
 ## 复用浏览器接口
 

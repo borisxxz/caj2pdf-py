@@ -548,11 +548,10 @@ def convert_document_pdf(
 ) -> ComposeReport:
     """Route an HN/C8 document between native and image composition (`compose/route.rs:88-121`)."""
     routing_bytes = ByteCounter(0)
-    use_native = False
-    if fonts is not None:
-        routed_src = CountingSource(source, routing_bytes)
-        use_native = uses_native_text(routed_src, limits, cancellation)
-    if use_native and fonts is not None:
+    routed_src = CountingSource(source, routing_bytes)
+    if uses_native_text(routed_src, limits, cancellation):
+        if fonts is None:
+            raise invalid("native C8/HN-B text requires explicit fonts")
         report = convert_c8_native_pdf(
             source,
             sink,

@@ -17,6 +17,7 @@ from _font_fixture import (
     put32,
     symbol_font,
 )
+from test_hnc8_jpeg import base_jpeg
 
 from caj2pdf_py.core.bundled_fonts import (
     MODE0,
@@ -112,6 +113,28 @@ def _build_minimal_native_doc(
     row = bytearray(row_size)
     struct.pack_into("<II", row, 0, text_offset, len(text_records))
     return bytes(header + row + text_records)
+
+
+def _mixed_page(kind: str, *, mode: int = 2, bilingual: bool = True) -> bytes:
+    """One JPEG, then A and 中 or AA. Based on upstream syntheticNativeHnbMixed (MIT)."""
+    latin = 0xA3C1 if mode == 0 else 0xA0C1
+    second = (135, 0xD6D0) if bilingual else (45, latin)
+    records = struct.pack(
+        "<24H",
+        0x800A, 0xD300, 0xC014, 40, 0xC050, 40, 0xC050, 0xC033,
+        0xC037, 0xC000, 0xC06C, 0xC032, 0xC0F2, 0xC07A,
+        0x8001, 60, 0x8002, 0x1084, 30, latin, *second, 0x8004, 39,
+    )
+    jpeg = base_jpeg(1)
+    base = 136 if kind == "hn" else 0
+    header = bytearray(base + 100)
+    offset = len(header) + len(records) + 12
+    if kind == "hn":
+        struct.pack_into("<4sII", header, 0, b"HN", 200, base)
+    struct.pack_into("<IIII", header, base, 0xC8, 0, 1, mode)
+    struct.pack_into("<HH", header, base + 32, 260 if bilingual else 100, 200)
+    struct.pack_into("<5I", header, base + 80, len(header), len(records), 1, 0, offset + len(jpeg))
+    return bytes(header) + records + struct.pack("<III", 2, offset, len(jpeg)) + jpeg
 
 
 def _labelled_font(codes: list[int]) -> bytes:
@@ -224,6 +247,30 @@ def test_native_placement_geometry_and_helpers() -> None:
     assert is_mode_zero_symbol(0xA1A1) and not is_mode_zero_symbol(0xA3AF)
     assert SymbolFontIdentity.is_valid_postscript_name("HGFX_CNKI")
     assert not SymbolFontIdentity.is_valid_postscript_name("Bad/Name")
+
+
+@pytest.mark.parametrize("kind", ["hn", "c8"])
+def test_convert_mixed_page_requires_fonts_before_writing(kind: str) -> None:
+    source = BytesSource(_mixed_page(kind))
+    out = io.BytesIO()
+    with pytest.raises(MalformedError, match="requires explicit fonts"):
+        convert(source, out)
+    assert not out.getvalue()
+
+    fonts = Fonts(
+        sources=[
+            C8FontSource(BytesSource(_labelled_font([0x42, 0x4E2D])), 0),
+            C8FontSource(BytesSource(_labelled_font([0x41, 0x4E2E])), 0),
+        ],
+        roles=C8PageFonts(cjk=0, latin=1),
+    )
+    report = convert(source, out, options=ConvertOptions(fonts=fonts))
+    assert report.pages_converted == report.images.jpeg == 1
+    assert report.substituted_glyphs == 0
+    page = pypdf.PdfReader(out, strict=True).pages[0]
+    assert "".join(page.extract_text().split()) == "A中"
+    assert b"/Im0 Do" in page.get_contents().get_data()
+    assert base_jpeg(1) in out.getvalue()
 
 
 def test_convert_minimal_c8_native_mode2_with_pua_substitution_and_routing() -> None:

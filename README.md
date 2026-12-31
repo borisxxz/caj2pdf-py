@@ -97,9 +97,11 @@ uv run python -m caj2pdf_py add-bookmarks 原稿.caj 无书签.pdf -o 带目录.
 - **CAJ（`CAJ\0`）文档**：页表与 308 字节 GB18030 目录严格校验、无头 PDF 片段流式扫描与经典 xref 重建、缺失 `/Pages` 树合成（无 `/MediaBox` 时对齐 CAJViewer 使用 Letter `[0 0 612 792]` 兜底）、全部已测量无损损坏修复（`epilogue`、`empty_form`、`orphan`、`catalog_recovery`、`pattern_matrix`、`source_path`、`stream_substitution`、`link_repair` 及跨行前缀/间接 `/Length` 重试），以及 `--allow-damaged` 空白页兜底。
 - **PDF 文档**：结构校验、纯净 PDF 逐字节原样复制、尾部 `WebFastLoad*` 元数据剥离、已测量重复 `/MediaBox` / `stream\r` / 孤立间隙 / 过期 `/Parent` / 目录链表 / 等价透明度资源 / 嵌套空 Form 增量修复，以及基于显式响应串的 **TTKN 加密 PDF** 流式解密。
 - **KDH 文档**：头部签名与版本校验、偏移 `254` 起 6 字节循环异或（`FZHMEI`）按需解码、有界 `startxref`/`%%EOF` 定位与完整 PDF 校验修复。
-- **全部 HN（HN-A / HN-B）与 C8 文档**：
+- **HN（HN-A / HN-B）与 C8 文档**
   - 图像型页面：Type-0 JBIG1 黑白图像、Type-1/Type-2 JPEG 图像、Type-3 JBIG2 图像、HN-A 书签导入与 C8 `CNKI_DOI`/`CNKI_URL` 元数据（传入外部字体时输出保持逐字节一致）。
   - 原生文字页（C8 模式 2 与 HN-B 模式 0/2）：接入外部 OpenType/TrueType/TTC/CFF1 字体，生成可选择/可复制的 `Type0`/`ToUnicode` PDF 文字层、内联图像（含 `bilevel_overlay` 正片叠底）、矢量细线/根号折线/装饰花边与 **C8 URI 可点击链接注释**（若出现私用区视觉替代字形，向标准错误输出警告并在 `ActualText` 中保留原始码位，退出码仍为 `0`）。
+  - HN-B 模式 0 支持部分纯文字页，暂不支持原生图文混排。模式 0、2 以外的 HN-B 文档只要有一页声明了文字记录，就会停止转换，避免只保留图片。
+  - 直接调用 Python 的 `convert()` 处理原生文字时，需用 `ConvertOptions.fonts` 提供字体。若旧结果缺字，请保留原件，确认模式受支持后重新转换。
 
 ## 从源码构建 Windows 便携包
 

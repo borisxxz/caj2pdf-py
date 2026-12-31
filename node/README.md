@@ -26,6 +26,8 @@ HN-B 图文混排页在旧构建中可能只输出图片，即使页数正确也
 
 遇到原生文字页，命令行会提示同时提供 `--font-cjk FILE` 和 `--font-latin FILE`。仅使用有权嵌入的本地字体，可以为两项指定同一文件。TTC 默认使用第一个字体，选择其他集合索引请通过编程接口传入 `{ source: path, face: 1 }` 等选项。普通 CAJ、PDF 和图像页无需传字体。程序不会搜索系统字体或下载字体。
 
+如果提示不支持 HN-B 文字模式或模式 0 的图文混排页，请保留原件，用原阅读器查看。此时更换字体无法恢复正文。新版会拒绝混用旧适配器、旧 Worker 或旧 WASM，更新时请保留完整的 `wasm/pkg/` 目录结构。
+
 ## 在程序中调用
 
 以下示例可保存为仓库根目录下的 `local.mjs` 并用 `node local.mjs` 执行。多次操作可以共用一个已编译的模块。
@@ -57,4 +59,4 @@ console.log(info.pageCount, report.pagesConverted, report.bookmarksWritten);
 node --test node/test.mjs
 ```
 
-测试使用内存生成的双页 CAJ 和本地临时目录，覆盖文件、描述符、Blob、流、书签、字节上限、取消、同名冲突及命令行。已装好 Python 开发依赖时，执行 `python -m pytest -q tests/unit/test_node_native.py` 可额外验证 HN-B 图文混排页、缺字体拦截和结果回读。无需样本库、用户文档或网络。
+测试使用内存生成的双页 CAJ 和本地临时目录，覆盖文件、描述符、Blob、流、书签、字节上限、取消、同名冲突及命令行。已装好 Python 开发依赖时，执行 `python -m pytest -q -rs tests/unit/test_node_native.py`，确认实际执行了 HN-B、C8 混排页图文提取、缺字体和不支持模式拦截，以及 CAJ、HN-A 的三级书签和跳转页检查。无需样本库、用户文档或网络。
