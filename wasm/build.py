@@ -15,6 +15,7 @@ URL = f"https://codeload.github.com/rwv/caj2pdf-rust/tar.gz/{COMMIT}"
 SHA256 = "5eac860f4ae4ecf481545bf3d60a12e61b428c089684102975fcb2ba65b825ca"
 TARGET = "wasm32-unknown-unknown"
 MODULE = "caj2pdf_wasm.wasm"
+WORKER = "internal/worker-preflight.mjs"
 ADAPTERS = (
     "browser.mjs", "browser.d.mts", "node.mjs", "node.d.mts", "io.mjs", "io.d.mts",
     "internal/run.mjs", "internal/spool-write.mjs", "internal/worker.mjs",
@@ -50,16 +51,34 @@ def unpack(data: bytes, root: Path) -> None:
 
 def offline_adapter(name: str, source: str) -> str:
     # This exact revision loads a separate 58.6 MiB font pack on demand.
-    # Keep explicit hnc8.fonts, but omit that path and both resource modules.
+    # Keep the bounded native text probe, but never load the external font pack.
+    # Passing a mixed HN-B page to image-only composition can silently drop text.
     if name == "internal/worker.mjs":
         imports = source.index("import { loadFontPack }")
         source = source[:imports] + source[source.index("import { FORMATS }", imports):]
-        start = source.index(
-            '  if (operation === "convert" && fonts == null && config.bundledFonts'
-        )
-        source = source[:start] + source[source.index("  if (fonts != null) {", start):]
+        source = source.replace(" && config.bundledFonts", "")
+        probe = source.index("const mode = exports.caj2pdf_native_font_mode")
+        start = source.index("    if (mode === 1 || mode === 3) {", probe)
+        # Error kinds 16 (HNC8) and 5 (IO) follow internal/run.mjs at COMMIT.
+        guard = """    if (hostFailure != null || ![0, 1, 3].includes(mode)) {
+      return { error: { kind: 5, message: "native font preflight failed" }, hostFailure };
+    }
+    if (mode === 1 || mode === 3) {
+      return { error: { kind: 16, message: "native C8/HN-B text requires explicit local fonts" } };
+    }
+  }
+"""
+        source = source[:start] + guard + source[source.index("  if (fonts != null) {", start):]
     elif name == "internal/run.mjs":
         source = source.replace("        bundledFonts: options?.hnc8?.fonts !== false,\n", "")
+    elif name in ("browser.mjs", "node.mjs"):
+        # Refuse preflight-less packages and never pick up a stale image-only Worker.
+        if source.count("./internal/worker.mjs") != 1:
+            raise ValueError(f"Unexpected Worker path in {name}")
+        source = source.replace("./internal/worker.mjs", f"./{WORKER}")
+        source += "\nexport const NATIVE_FONT_PREFLIGHT = true;\n"
+    elif name in ("browser.d.mts", "node.d.mts"):
+        source += "\nexport declare const NATIVE_FONT_PREFLIGHT: true;\n"
     elif name == "io.d.mts":
         source = source.replace(
             "Native C8/HN-B text uses the bundled font preset by default.",
@@ -81,7 +100,8 @@ def package(source: Path, module: Path, output: Path) -> None:
     (output / "internal").mkdir(parents=True)
     for name in ADAPTERS:
         text = (source / "js" / name).read_text(encoding="utf-8")
-        (output / name).write_text(offline_adapter(name, text), encoding="utf-8", newline="\n")
+        target = WORKER if name == "internal/worker.mjs" else name
+        (output / target).write_text(offline_adapter(name, text), encoding="utf-8", newline="\n")
     shutil.copyfile(source / "LICENSE", output / "LICENSE")
     shutil.copyfile(module, output / MODULE)
 

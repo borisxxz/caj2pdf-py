@@ -4,6 +4,11 @@ All notable changes to `caj2pdf-py` are documented here.
 
 ## [Unreleased]
 
+- Rebuild the entire `wasm/pkg/` for the browser and Node.js examples. Earlier offline
+  builds could drop text on mixed HN-B pages without fonts. Check previous PDFs against
+  their sources. Conversion now stops before writing a page that needs missing fonts.
+- The Node.js example accepts paired `--font-cjk` and `--font-latin` paths, reports
+  missing runtime files separately, and rejects options mistaken for an output path.
 - Native C8/HN-B conversions in CLI and batch mode now look for compatible installed CJK
   and Latin fonts when no explicit fonts or presets are available. The bounded search
   checks PostScript names and embedding permissions, including nonzero collection faces.

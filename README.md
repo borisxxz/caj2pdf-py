@@ -60,7 +60,7 @@ Get-FileHash .\caj2pdf-py-0.1.5-win64-portable.zip -Algorithm SHA256
 
 对照上游 Rust [`v0.8.1` 的固定提交](https://github.com/rwv/caj2pdf-rust/tree/5d5b3e4c6d6a1014b9a5c0ed70b9ef30634728e5)，保留 Python 的目录解析、PDF 增量写入、桌面和网页批处理、历史记录和重试。Windows、macOS 与 Linux 可自动配对系统字体，项目不随附字体。
 
-除 Python 入口外，开发分支提供[浏览器 WebAssembly 演示](wasm/README.md)和 [Node.js 示例](node/README.md)。两者共用一份需自行构建的 WebAssembly 模块，转换在本机进行。浏览器页面可为 HN-B 和 C8 文字页手动选择有权嵌入的本地字体。可查阅[上游功能对照和验证方法](docs/UPSTREAM.md)。
+除 Python 入口外，开发分支提供[浏览器 WebAssembly 演示](wasm/README.md)和 [Node.js 示例](node/README.md)。两者共用需自行构建的本地模块。遇到 HN-B 和 C8 原生文字页时，浏览器可手动选字体，Node 命令行可用 `--font-cjk` 和 `--font-latin` 指定有权嵌入的本地字体。更新前构建过 `wasm/pkg/` 的用户请重新生成整包。若曾在这两个入口转换带图片的 HN-B 文档，请核对正文，发现缺字时从原件重新转换。详见[上游功能对照和验证方法](docs/UPSTREAM.md)。
 
 ### 如何使用当前源码
 

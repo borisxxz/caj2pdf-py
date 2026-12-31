@@ -1,7 +1,7 @@
 // Synthetic input only. See caj2pdf-rust v0.8.1 js/test/helpers.mjs for the CAJ layout.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { convert, inspect, loadModule } from "./pkg/node.mjs";
+import { convert, inspect, loadModule, NATIVE_FONT_PREFLIGHT } from "./pkg/node.mjs";
 import { checkHeaders, limit, selection } from "./selection.mjs";
 
 const engine = await loadModule();
@@ -64,10 +64,44 @@ async function render(source, options) {
   return { report, pdf };
 }
 
-test("the local Rust WebAssembly exports both operations", () => {
+test("the local Rust WebAssembly exports both operations and the native font probe", () => {
   assert.ok(engine instanceof WebAssembly.Module);
+  assert.equal(NATIVE_FONT_PREFLIGHT, true);
   const names = WebAssembly.Module.exports(engine).map(item => item.name);
-  for (const symbol of ["caj2pdf_inspect", "caj2pdf_convert"]) assert.ok(names.includes(symbol));
+  for (const symbol of ["caj2pdf_inspect", "caj2pdf_convert", "caj2pdf_native_font_mode"]) {
+    assert.ok(names.includes(symbol));
+  }
+});
+
+test("native C8 preflight refuses missing fonts before opening the sink", async () => {
+  // syntheticNativeC8 from rwv/caj2pdf-rust v0.8.1 js/test/hnc8-fixtures.mjs (MIT).
+  const bytes = Buffer.alloc(116);
+  bytes[0] = 0xc8;
+  bytes.writeUInt32LE(1, 8);
+  bytes.writeUInt32LE(2, 12);
+  bytes.writeUInt16LE(100, 32);
+  bytes.writeUInt16LE(200, 34);
+  bytes.writeUInt32LE(100, 80);
+  bytes.writeUInt32LE(16, 84);
+  bytes.writeUInt32LE(bytes.length, 96);
+  [0x8001, 60, 0x8002, 0x1084, 30, 0xa0c1, 0x8004, 39]
+    .forEach((word, i) => bytes.writeUInt16LE(word, 100 + 2 * i));
+  const source = new Blob([bytes]);
+  assert.equal((await inspect(engine, source)).pageCount, 1);
+  let touched = false;
+  const sink = {
+    async writeChunk(chunk) { touched = true; return chunk.length; },
+    async flush() { touched = true; },
+  };
+  for (const options of [{}, { format: "c8", hnc8: { fonts: false } }]) {
+    await assert.rejects(convert(engine, source, sink, options),
+      { code: "HNC8", message: /requires explicit local fonts/ });
+  }
+  const readError = new Error("Synthetic read failure");
+  const unreadable = new Blob([bytes]);
+  unreadable.slice = () => { throw readError; };
+  await assert.rejects(convert(engine, unreadable, sink), error => error === readError);
+  assert.equal(touched, false);
 });
 
 test("a synthetic CAJ converts to a PDF with the same page, drawing and bookmark", async () => {

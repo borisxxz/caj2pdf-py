@@ -171,3 +171,43 @@ test("the CLI accepts binary standard input without buffering it as text", async
   assert.equal(report.pagesConverted, 2);
   assert.equal((await api.inspect(wasm, target)).format, "pdf");
 });
+
+test("the CLI never mistakes an option for a missing path", async (t) => {
+  const { folder, source } = await workspace(t);
+  const invoke = (...args) => execute(process.execPath, [example, ...args], {
+    cwd: folder, windowsHide: true,
+  });
+  for (const args of [
+    [source, "--no-bookmarks"], [source, "--no-bookmark"], [source, "-"],
+    [source, "out.pdf", "--no-bookmarks", "--no-bookmarks"],
+    [source, "out.pdf", "--font-cjk", "only.ttf"],
+    [source, "out.pdf", "--font-latin", "file", "--font-cjk", "--no-bookmarks"],
+    [source, "out.pdf", "--font-latin", "a", "--font-cjk", "b", "--font-cjk", "c"],
+  ]) {
+    await assert.rejects(invoke("convert", ...args), { code: 2, stdout: "" });
+  }
+  assert.equal((await readdir(folder)).length, 1);
+  await writeFile(join(folder, "-in.caj"), data, { flag: "wx" });
+  assert.equal(JSON.parse((await invoke("inspect", "--", "-in.caj")).stdout).pageCount, 2);
+  const report = await invoke("convert", "--no-bookmarks", "--", "-in.caj", "-out.pdf");
+  assert.equal(JSON.parse(report.stdout).bookmarksWritten, 0);
+  assert.equal((await api.inspect(wasm, join(folder, "-out.pdf"))).pageCount, 2);
+});
+
+test("the CLI distinguishes missing documents, fonts, output directories and build files", async (t) => {
+  const { folder, source, target } = await workspace(t);
+  const invoke = (...args) => execute(process.execPath, [example, "convert", ...args], {
+    cwd: folder, windowsHide: true,
+  });
+  await assert.rejects(invoke("missing.wasm", target), { code: 1, stderr: /输入文件/ });
+  await assert.rejects(invoke(source, "missing/out.pdf"), { code: 1, stderr: /目录/ });
+  await assert.rejects(invoke(source, target, "--font-cjk", "missing", "--font-latin", "a"),
+    { code: 1, stderr: /字体文件/ });
+  const standalone = join(folder, "example.mjs");
+  await writeFile(standalone, await readFile(example), { flag: "wx" });
+  await assert.rejects(execute(process.execPath, [standalone, "convert", source, target], {
+    windowsHide: true,
+  }), { code: 1, stderr: /wasm\/pkg/ });
+  assert.deepEqual(await readFile(source), data);
+  assert.equal((await readdir(folder)).length, 2);
+});

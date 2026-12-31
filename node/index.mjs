@@ -2,9 +2,14 @@
 import { constants, copyFile, lstat, mkdtemp, open, rm, rmdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkAbort, convert, convertReadable } from "../wasm/pkg/node.mjs";
+import * as runtime from "../wasm/pkg/node.mjs";
 
 export * from "../wasm/pkg/node.mjs";
+
+if (runtime.NATIVE_FONT_PREFLIGHT !== true) {
+  throw new Error("Rebuild wasm/pkg to enable native C8/HN-B font preflight");
+}
+const { checkAbort, convert, convertReadable } = runtime;
 
 // Stage only inside a private directory. A failed write or a late cancellation
 // must never cause cleanup to unlink the caller's destination.

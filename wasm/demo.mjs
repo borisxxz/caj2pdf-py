@@ -113,9 +113,17 @@ async function run(inspectOnly) {
       status.textContent = "操作已取消。";
     } else {
       status.textContent = `处理失败 · ${error.message}`;
-      if (!inspectOnly && (error.code === "HNC8" || /font|glyph/i.test(error.message))) {
+      if (!inspectOnly && /font|glyph|TrueType|OpenType/i.test(error.message)) {
         $("#fonts").open = true;
-        status.textContent += fonts ? " 请核对字体格式和字符覆盖范围。" : " 文字页可能需要选择两项本地字体。";
+        if (!fonts && error.code === "HNC8") {
+          status.textContent = "文档含原生文字。请选择两项本地字体后重试，避免转换时丢失文字。";
+        } else if (fonts && error.code === "INVALID_INPUT") {
+          status.textContent += " 普通文档请先清空字体再转换。";
+        } else {
+          status.textContent += " 请核对字体格式和字符覆盖范围。";
+        }
+      } else if (error.message === "caj2pdf Worker failed") {
+        status.textContent = "转换器工作线程加载失败。请检查 wasm/pkg 是否完整，并刷新页面。";
       }
     }
   } finally {
@@ -155,8 +163,10 @@ window.addEventListener("pagehide", () => { controller?.abort(); resetFonts(); d
 window.addEventListener("pageshow", event => { if (event.persisted) selected(); });
 try {
   api = await import("./pkg/browser.mjs");
+  if (api.NATIVE_FONT_PREFLIGHT !== true) throw new Error("Outdated wasm/pkg");
   engine = await api.loadModule();
   selected();
 } catch {
-  status.textContent = "无法载入转换器。请按 README 构建 wasm/pkg，再通过本地静态服务器打开此页。";
+  source.disabled = bookmarks.disabled = true;
+  status.textContent = "无法载入转换器。请按 README 重新构建完整的 wasm/pkg，再通过本地静态服务器打开此页。";
 }
