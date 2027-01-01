@@ -23,14 +23,18 @@ from test_cli import _valid_minimal_pdf
 from test_fonts_cli import _make_native_doc
 
 
-def test_portable_cli(tmp_path: Path) -> None:
+def _unpack_cli(destination: Path) -> tuple[Path, str]:
+    """Verify the workspace build before extracting its executables."""
     root = Path(__file__).resolve().parents[2]
     version = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"]["version"]
     archive = root / "dist" / f"caj2pdf-py-{version}-win64-portable.zip"
     subprocess.run([sys.executable, str(root / "packaging/verify_portable.py")], check=True)
     with ZipFile(archive) as bundle:
-        bundle.extractall(tmp_path)
-    cli = tmp_path / archive.stem / "caj2pdf-py.exe"
+        bundle.extractall(destination)
+    return destination / archive.stem / "caj2pdf-py.exe", version
+
+
+def _portable_env() -> dict[str, str]:
     env = os.environ.copy()
     windows = Path(os.environ["SystemRoot"])
     env["PATH"] = os.pathsep.join([str(windows / "System32"), str(windows)])
@@ -38,6 +42,12 @@ def test_portable_cli(tmp_path: Path) -> None:
     env.pop("PYTEST_CURRENT_TEST", None)
     for key in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "CAJ2PDF_FONT_DIRS", "CAJ2PDF_DATA_DIR"):
         env.pop(key, None)
+    return env
+
+
+def test_portable_cli(tmp_path: Path) -> None:
+    cli, version = _unpack_cli(tmp_path)
+    env = _portable_env()
 
     def launch(*args: str, expected: int = 0) -> subprocess.CompletedProcess[bytes]:
         result = subprocess.run(

@@ -85,6 +85,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging\build_windows.ps1 
 uv run --locked --group packaging pytest -q tests/unit/portable_smoke.py
 ```
 
+可选的[便携版回归测试](../tests/unit/portable_regression.py)沿用同一套本地构建校验，用合成的 HN-B、C8、CAJ 和测试字体检查中英文字、JPEG、后续页漏字保护、二进制管道、已有文件保护及三级书签。它独立于默认测试和发布工作流。
+
+```powershell
+uv run --locked --group packaging pytest -q tests/unit/portable_regression.py
+```
+
 ### 手动补充验证
 
 在新终端中临时移除 Python 路径，确认冻结产物不依赖系统 Python：
